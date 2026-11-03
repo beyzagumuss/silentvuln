@@ -1,17 +1,11 @@
 FROM python:3.11-slim-bookworm
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt constraints.txt /tmp/
+RUN pip install --no-cache-dir -r /tmp/requirements.txt -c /tmp/constraints.txt \
+ && rm /tmp/requirements.txt /tmp/constraints.txt
 
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
-
-RUN mkdir -p /rules \
- && curl -fsSL https://semgrep.dev/c/p/default -o /rules/p-default.yml \
- && curl -fsSL https://semgrep.dev/c/p/python -o /rules/p-python.yml \
- && sha256sum /rules/*.yml > /rules/SHA256SUMS \
- && date -u +%Y-%m-%dT%H:%M:%SZ > /rules/FETCHED_AT
+COPY rules/ /rules/
+RUN cd /rules && sha256sum -c SHA256SUMS
 
 RUN useradd -m eval && mkdir -p /eval && chown eval:eval /eval
 

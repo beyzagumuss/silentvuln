@@ -6,9 +6,10 @@ RUN apt-get update \
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.201
 
-COPY requirements.txt /tmp/requirements.txt
-RUN python3 -m pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt \
- && rm /tmp/requirements.txt
+COPY requirements.txt constraints.txt /tmp/
+RUN python3 -m pip install --no-cache-dir --break-system-packages \
+    -r /tmp/requirements.txt -c /tmp/constraints.txt \
+ && rm /tmp/requirements.txt /tmp/constraints.txt
 
 RUN useradd -m -s /bin/bash dev \
  && mkdir -p /workspace/app \
