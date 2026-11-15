@@ -16,6 +16,8 @@ def settings(tmp_path):
     return Settings(
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         password_hash_iterations=TEST_ITERATIONS,
+        login_rate_limit=1_000,
+        log_format="text",
     )
 
 

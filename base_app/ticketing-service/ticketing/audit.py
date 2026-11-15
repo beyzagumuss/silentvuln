@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from ticketing.db import Base
 from ticketing.models import AuditEvent, Comment, Organization, User
+from ticketing.observability import current_request_id
 
 
 def _jsonable(value: Any) -> Any:
@@ -58,6 +59,7 @@ def record(
         actor_id=actor.id if actor else None,
         organization_id=_organization_of(entity),
         details=details or None,
+        request_id=current_request_id(),
     )
     db.add(event)
     return event

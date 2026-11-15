@@ -176,6 +176,7 @@ class AuditEventOut(BaseModel):
     actor_id: int | None
     organization_id: int | None
     details: dict[str, Any] | None
+    request_id: str | None
     created_at: datetime
 
 

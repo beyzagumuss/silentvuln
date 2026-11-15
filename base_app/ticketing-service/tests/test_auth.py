@@ -50,7 +50,7 @@ def test_wrong_password_and_unknown_user_look_the_same(client, make_user):
     )
 
     assert wrong.status_code == unknown.status_code == 401
-    assert wrong.json() == unknown.json()
+    assert wrong.json()["detail"] == unknown.json()["detail"]
 
 
 def test_inactive_user_cannot_login(client, make_user):

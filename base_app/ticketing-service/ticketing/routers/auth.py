@@ -28,9 +28,22 @@ def _dummy_hash(iterations: int) -> str:
     return _DUMMY_HASH[iterations]
 
 
+def _check_login_rate(request: Request, email: str) -> None:
+    limiter = request.app.state.login_limiter
+    client = request.client.host if request.client else "unknown"
+    retry_after = limiter.hit(f"{client}|{email}")
+    if retry_after is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts, try again later",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     settings = request.app.state.settings
+    _check_login_rate(request, payload.email)
     user = db.scalar(select(User).where(User.email == payload.email))
 
     if user is None:
