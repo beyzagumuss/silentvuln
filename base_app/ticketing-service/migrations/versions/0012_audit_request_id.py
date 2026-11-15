@@ -1,7 +1,7 @@
 """request id on audit events
 
-Revision ID: 0009
-Revises: 0008
+Revision ID: 0012
+Revises: 0011
 Create Date: 2026-09-08
 
 """
@@ -9,8 +9,8 @@ Create Date: 2026-09-08
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0009"
-down_revision = "0008"
+revision = "0012"
+down_revision = "0011"
 branch_labels = None
 depends_on = None
 

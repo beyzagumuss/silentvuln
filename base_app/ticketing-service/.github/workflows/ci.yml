@@ -15,6 +15,6 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements-dev.txt
-      - run: ruff check ticketing tests migrations
-      - run: ruff format --check ticketing tests migrations
+      - run: ruff check ticketing tests migrations scripts
+      - run: ruff format --check ticketing tests migrations scripts
       - run: pytest

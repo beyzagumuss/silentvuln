@@ -78,6 +78,7 @@ def process_due(
     """
     now = now or datetime.now(timezone.utc)
     with session_factory() as db:
+        # TODO: claim rows (FOR UPDATE SKIP LOCKED on Postgres) before running a second worker.
         ids = db.scalars(
             select(Notification.id)
             .where(

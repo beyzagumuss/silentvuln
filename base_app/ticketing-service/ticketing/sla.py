@@ -40,6 +40,7 @@ def apply_targets(db: Session, ticket: Ticket) -> None:
         ticket.first_response_due_at = None
         ticket.resolution_due_at = None
         return
+    # TODO: business hours and holidays. Targets are wall-clock minutes for now (#88).
     opened = ticket.created_at
     ticket.first_response_due_at = opened + timedelta(minutes=policy.first_response_minutes)
     ticket.resolution_due_at = opened + timedelta(minutes=policy.resolution_minutes)

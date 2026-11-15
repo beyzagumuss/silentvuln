@@ -1,0 +1,11 @@
+*                            @halvorsen-labs/support-platform
+
+/migrations/                 @elif-arslan-hl
+/ticketing/models.py         @elif-arslan-hl
+/ticketing/sla.py            @dkovac-hl
+/ticketing/notifications.py  @dkovac-hl
+/ticketing/worker.py         @dkovac-hl
+/ticketing/observability.py  @dkovac-hl
+/ticketing/macros.py         @priya-r-hl
+/ticketing/templating.py     @priya-r-hl
+/.github/                    @elif-arslan-hl @dkovac-hl

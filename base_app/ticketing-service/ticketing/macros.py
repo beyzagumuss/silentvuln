@@ -59,6 +59,7 @@ def apply_macro(db: Session, ticket: Ticket, macro: Macro, agent: User) -> Comme
     if tags_after != tags_before:
         changes["tags"] = [tags_before, tags_after]
 
+    # FIXME: read-modify-write, two agents applying the same macro at once can lose a count.
     macro.usage_count += 1
     touch(ticket)
     record(

@@ -1,4 +1,4 @@
-"""sla policies and ticket due dates
+"""sla policies
 
 Revision ID: 0005
 Revises: 0004
@@ -46,17 +46,7 @@ def upgrade() -> None:
             for priority, first_response, resolution in DEFAULTS
         ],
     )
-    with op.batch_alter_table("tickets") as batch:
-        batch.add_column(sa.Column("first_response_due_at", sa.DateTime(timezone=True)))
-        batch.add_column(sa.Column("resolution_due_at", sa.DateTime(timezone=True)))
-        batch.add_column(sa.Column("first_responded_at", sa.DateTime(timezone=True)))
-        batch.add_column(sa.Column("resolved_at", sa.DateTime(timezone=True)))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("tickets") as batch:
-        batch.drop_column("resolved_at")
-        batch.drop_column("first_responded_at")
-        batch.drop_column("resolution_due_at")
-        batch.drop_column("first_response_due_at")
     op.drop_table("sla_policies")

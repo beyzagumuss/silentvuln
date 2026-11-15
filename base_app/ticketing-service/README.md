@@ -18,6 +18,8 @@ python -m ticketing.cli create-admin --email you@halvorsen.example --name "Your 
 uvicorn ticketing.main:app --reload
 ```
 
+`make seed` fills an empty database with a few organizations, users and tickets.
+
 API docs are served at http://localhost:8000/docs once the server is running.
 
 ## Notification worker
@@ -64,8 +66,9 @@ ticketing/
   worker.py          notification delivery
   audit.py           audit trail helpers
 migrations/          alembic revisions
+scripts/             dev helpers (sample data)
 tests/
-docs/                architecture notes
+docs/                architecture notes, decision records
 ```
 
 More background in [docs/architecture.md](docs/architecture.md).
@@ -78,14 +81,18 @@ make lint     # ruff check + format check
 make fmt      # ruff format
 ```
 
+`pre-commit install` runs the same ruff checks on every commit.
+
 ### Conventions
 
 - Branch off `main`, keep PRs small, squash-merge. Reference the issue number in the PR title.
-- Every schema change gets an Alembic revision. We number them by hand (`0010_...`), and
+- Every schema change gets an Alembic revision. We number them by hand (`0013_...`), and
   the migration test in `tests/test_migrations.py` must keep passing.
 - New endpoints go under `/api/v1` in the matching `routers/` module, with tests next to
   the existing ones for that resource.
 - Timestamps are UTC everywhere; the API returns them with an explicit offset.
 - Errors are `{"detail": ..., "request_id": ...}`. Raise `HTTPException` and let the
   handlers in `errors.py` shape the response.
+- User-visible changes go into `CHANGELOG.md` under "Unreleased". Bigger design changes
+  get a short record in `docs/decisions/`.
 - Run `make lint` before pushing, CI runs the same checks.

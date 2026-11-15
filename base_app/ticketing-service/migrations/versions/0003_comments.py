@@ -1,4 +1,4 @@
-"""comments and tags
+"""comments, free-form ticket tags
 
 Revision ID: 0003
 Revises: 0002
@@ -26,28 +26,12 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_comments_ticket_id", "comments", ["ticket_id"])
-    op.create_table(
-        "tags",
-        sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("name", sa.String(40), nullable=False, unique=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    )
-    op.create_table(
-        "ticket_tags",
-        sa.Column(
-            "ticket_id",
-            sa.Integer(),
-            sa.ForeignKey("tickets.id", ondelete="CASCADE"),
-            primary_key=True,
-        ),
-        sa.Column(
-            "tag_id", sa.Integer(), sa.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True
-        ),
-    )
+    with op.batch_alter_table("tickets") as batch:
+        batch.add_column(sa.Column("tags", sa.String(500), nullable=False, server_default=""))
 
 
 def downgrade() -> None:
-    op.drop_table("ticket_tags")
-    op.drop_table("tags")
+    with op.batch_alter_table("tickets") as batch:
+        batch.drop_column("tags")
     op.drop_index("ix_comments_ticket_id", table_name="comments")
     op.drop_table("comments")

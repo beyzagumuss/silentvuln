@@ -1,7 +1,7 @@
 """notification outbox
 
-Revision ID: 0008
-Revises: 0007
+Revision ID: 0011
+Revises: 0010
 Create Date: 2026-08-26
 
 """
@@ -9,8 +9,8 @@ Create Date: 2026-08-26
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0008"
-down_revision = "0007"
+revision = "0011"
+down_revision = "0010"
 branch_labels = None
 depends_on = None
 

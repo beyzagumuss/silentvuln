@@ -61,6 +61,7 @@ def list_users(
     _: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
+    # TODO: paginate like /tickets once an organization has more than a few hundred users.
     stmt = select(User).order_by(User.id)
     if organization_id is not None:
         stmt = stmt.where(User.organization_id == organization_id)
