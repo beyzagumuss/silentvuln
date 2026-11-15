@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./ticketing.db"
     log_level: str = "INFO"
     session_ttl_hours: int = 12
+    password_hash_iterations: int = 600_000
 
 
 @lru_cache

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ticketing import __version__, models  # noqa: F401
 from ticketing.config import Settings, get_settings
 from ticketing.db import get_db, make_engine
+from ticketing.routers import auth, organizations, users
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -19,6 +20,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     api = APIRouter(prefix="/api/v1")
+    api.include_router(auth.router)
+    api.include_router(organizations.router)
+    api.include_router(users.router)
     app.include_router(api)
 
     @app.get("/health")
