@@ -4,6 +4,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ticketing.models import Role, TicketPriority, TicketStatus
+from ticketing.templating import unknown_placeholders
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -206,3 +207,58 @@ class SlaPolicyUpdate(BaseModel):
         if self.resolution_minutes < self.first_response_minutes:
             raise ValueError("resolution target cannot be shorter than first response target")
         return self
+
+
+class MacroBase(BaseModel):
+    description: str | None = Field(default=None, max_length=500)
+    comment_body: str | None = Field(default=None, min_length=1, max_length=20_000)
+    comment_is_internal: bool = False
+    set_status: TicketStatus | None = None
+    set_priority: TicketPriority | None = None
+    add_tags: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("comment_body")
+    @classmethod
+    def _known_placeholders(cls, value: str | None) -> str | None:
+        if value is not None and (unknown := unknown_placeholders(value)):
+            raise ValueError(f"unknown placeholders: {', '.join(sorted(unknown))}")
+        return value
+
+
+class MacroCreate(MacroBase):
+    title: str = Field(min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def _has_action(self) -> "MacroCreate":
+        if not (self.comment_body or self.set_status or self.set_priority or self.add_tags):
+            raise ValueError("a macro needs at least one action")
+        return self
+
+
+class MacroUpdate(MacroBase):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    comment_is_internal: bool | None = None
+    add_tags: list[str] | None = Field(default=None, max_length=20)
+    is_active: bool | None = None
+
+
+class MacroOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    description: str | None
+    comment_body: str | None
+    comment_is_internal: bool
+    set_status: TicketStatus | None
+    set_priority: TicketPriority | None
+    add_tags: list[str]
+    is_active: bool
+    usage_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class MacroApplied(BaseModel):
+    ticket: TicketOut
+    comment: CommentOut | None

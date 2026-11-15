@@ -7,9 +7,11 @@ from sqlalchemy.orm import Session
 from ticketing.audit import diff, record, snapshot
 from ticketing.auth import get_current_user, require_staff
 from ticketing.db import get_db
+from ticketing.macros import apply_macro
 from ticketing.models import (
     AuditEvent,
     Comment,
+    Macro,
     Organization,
     Role,
     Tag,
@@ -24,29 +26,24 @@ from ticketing.schemas import (
     AuditEventOut,
     CommentCreate,
     CommentOut,
+    MacroApplied,
     TicketCreate,
     TicketOut,
     TicketPage,
     TicketTagsUpdate,
     TicketUpdate,
 )
-from ticketing.sla import apply_targets, mark_first_response, overdue_clause, sync_resolution
+from ticketing.sla import apply_targets, overdue_clause, sync_resolution
+from ticketing.ticket_ops import (
+    TRACKED_FIELDS,
+    change_priority,
+    move_status,
+    post_comment,
+    resolve_tags,
+    touch,
+)
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
-
-STAFF_TRANSITIONS = {
-    TicketStatus.OPEN: {TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
-    TicketStatus.PENDING: {TicketStatus.OPEN, TicketStatus.RESOLVED, TicketStatus.CLOSED},
-    TicketStatus.RESOLVED: {TicketStatus.OPEN, TicketStatus.CLOSED},
-    TicketStatus.CLOSED: {TicketStatus.OPEN},
-}
-
-
-TRACKED_FIELDS = ("status", "priority", "assignee_id", "subject")
-
-
-def _touch(ticket: Ticket) -> None:
-    ticket.updated_at = datetime.now(timezone.utc)
 
 
 @router.post("", response_model=TicketOut, status_code=status.HTTP_201_CREATED)
@@ -165,7 +162,7 @@ def update_ticket(
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
         ticket.status = TicketStatus.CLOSED
         sync_resolution(ticket, datetime.now(timezone.utc))
-        _touch(ticket)
+        touch(ticket)
         record(
             db,
             "ticket.updated",
@@ -176,14 +173,8 @@ def update_ticket(
         db.commit()
         return ticket
 
-    if "status" in changes and changes["status"] != ticket.status:
-        target = changes["status"]
-        if target not in STAFF_TRANSITIONS[ticket.status]:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                detail=f"Cannot move ticket from {ticket.status.value} to {target.value}",
-            )
-        ticket.status = changes["status"]
+    if "status" in changes:
+        move_status(ticket, changes["status"])
     if "assignee_id" in changes:
         assignee_id = changes["assignee_id"]
         if assignee_id is not None:
@@ -196,14 +187,12 @@ def update_ticket(
         ticket.assignee_id = assignee_id
     if changes.get("subject") is not None:
         ticket.subject = changes["subject"].strip()
-    if changes.get("priority") is not None and changes["priority"] != ticket.priority:
-        ticket.priority = changes["priority"]
-        apply_targets(db, ticket)
+    if changes.get("priority") is not None:
+        change_priority(db, ticket, changes["priority"])
 
     delta = diff(before, snapshot(ticket, *TRACKED_FIELDS))
     if delta:
-        sync_resolution(ticket, datetime.now(timezone.utc))
-        _touch(ticket)
+        touch(ticket)
         record(db, "ticket.updated", ticket, actor=user, details=delta)
     db.commit()
     db.refresh(ticket)
@@ -218,18 +207,12 @@ def set_ticket_tags(
     db: Session = Depends(get_db),
 ):
     ticket = load_ticket(db, ticket_id, user)
-    names = sorted(set(payload.names))
-    tags = db.scalars(select(Tag).where(Tag.name.in_(names))).all()
-    missing = set(names) - {t.name for t in tags}
-    if missing:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unknown tags: {', '.join(sorted(missing))}",
-        )
+    tags = resolve_tags(db, payload.names)
+    names = [t.name for t in tags]
     previous = [t.name for t in ticket.tags]
-    ticket.tags = list(tags)
+    ticket.tags = tags
     if previous != names:
-        _touch(ticket)
+        touch(ticket)
         record(db, "ticket.tags_changed", ticket, actor=user, details={"tags": [previous, names]})
     db.commit()
     db.refresh(ticket)
@@ -269,36 +252,28 @@ def add_comment(
     db: Session = Depends(get_db),
 ):
     ticket = load_ticket(db, ticket_id, user)
-    staff = is_staff(user)
-    if payload.is_internal and not staff:
+    if payload.is_internal and not is_staff(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only staff can add internal notes")
-    if ticket.status == TicketStatus.CLOSED:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
 
-    comment = Comment(
-        ticket_id=ticket.id, author_id=user.id, body=payload.body, is_internal=payload.is_internal
-    )
-    db.add(comment)
-    record(db, "comment.created", comment, actor=user, details={"ticket_id": ticket.id})
-    previous_status = ticket.status
-    now = datetime.now(timezone.utc)
-    if not payload.is_internal:
-        if staff:
-            mark_first_response(ticket, now)
-        if staff and ticket.status == TicketStatus.OPEN:
-            ticket.status = TicketStatus.PENDING
-        elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
-            ticket.status = TicketStatus.OPEN
-    if ticket.status != previous_status:
-        sync_resolution(ticket, now)
-        record(
-            db,
-            "ticket.updated",
-            ticket,
-            actor=user,
-            details={"status": [previous_status.value, ticket.status.value]},
-        )
-    _touch(ticket)
+    comment = post_comment(db, ticket, user, payload.body, is_internal=payload.is_internal)
     db.commit()
     db.refresh(comment)
     return comment
+
+
+@router.post("/{ticket_id}/macros/{macro_id}", response_model=MacroApplied)
+def apply_macro_to_ticket(
+    ticket_id: int,
+    macro_id: int,
+    user: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    ticket = load_ticket(db, ticket_id, user)
+    macro = db.get(Macro, macro_id)
+    if macro is None or not macro.is_active:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Macro not found")
+
+    comment = apply_macro(db, ticket, macro, user)
+    db.commit()
+    db.refresh(ticket)
+    return MacroApplied(ticket=ticket, comment=comment)

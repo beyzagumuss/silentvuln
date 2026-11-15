@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from ticketing.config import Settings
 from ticketing.main import create_app
-from ticketing.models import Base, Organization, Role, Tag, Ticket, User
+from ticketing.models import Base, Macro, Organization, Role, Tag, Ticket, User
 from ticketing.security import hash_password
 from ticketing.sla import ensure_default_policies
 
@@ -126,3 +126,15 @@ def desk(make_org, make_user):
         "agent": make_user(role=Role.AGENT),
         "admin": make_user(role=Role.ADMIN),
     }
+
+
+@pytest.fixture
+def make_macro(db):
+    def _make(title="Ask for logs", **fields):
+        fields.setdefault("add_tags", [])
+        macro = Macro(title=title, **fields)
+        db.add(macro)
+        db.commit()
+        return macro
+
+    return _make

@@ -186,3 +186,23 @@ class SlaPolicy(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class Macro(Base):
+    __tablename__ = "macros"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(120), unique=True)
+    description: Mapped[str | None] = mapped_column(String(500))
+    comment_body: Mapped[str | None] = mapped_column(Text)
+    comment_is_internal: Mapped[bool] = mapped_column(Boolean, default=False)
+    set_status: Mapped[TicketStatus | None] = mapped_column(_str_enum(TicketStatus))
+    set_priority: Mapped[TicketPriority | None] = mapped_column(_str_enum(TicketPriority))
+    add_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    usage_count: Mapped[int] = mapped_column(default=0)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
