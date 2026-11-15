@@ -5,7 +5,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ticketing.audit import record
-from ticketing.models import Comment, Tag, Ticket, TicketPriority, TicketStatus, User
+from ticketing.models import (
+    Comment,
+    Role,
+    Tag,
+    Ticket,
+    TicketPriority,
+    TicketStatus,
+    TicketWatcher,
+    User,
+)
 from ticketing.permissions import is_staff
 from ticketing.sla import apply_targets, mark_first_response, sync_resolution
 
@@ -53,6 +62,22 @@ def resolve_tags(db: Session, names: list[str]) -> list[Tag]:
     return list(tags)
 
 
+def add_watcher(db: Session, ticket: Ticket, user: User) -> bool:
+    if db.get(TicketWatcher, (ticket.id, user.id)) is not None:
+        return False
+    db.add(TicketWatcher(ticket_id=ticket.id, user_id=user.id))
+    db.flush()
+    return True
+
+
+def can_watch(ticket: Ticket, user: User) -> bool:
+    if not user.is_active:
+        return False
+    if is_staff(user):
+        return True
+    return user.role == Role.CUSTOMER and user.organization_id == ticket.organization_id
+
+
 def post_comment(
     db: Session, ticket: Ticket, author: User, body: str, *, is_internal: bool
 ) -> Comment:
@@ -63,6 +88,8 @@ def post_comment(
     comment = Comment(ticket_id=ticket.id, author_id=author.id, body=body, is_internal=is_internal)
     db.add(comment)
     record(db, "comment.created", comment, actor=author, details={"ticket_id": ticket.id})
+    if staff:
+        add_watcher(db, ticket, author)
 
     previous_status = ticket.status
     now = datetime.now(timezone.utc)

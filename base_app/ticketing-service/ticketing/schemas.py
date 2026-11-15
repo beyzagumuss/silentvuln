@@ -262,3 +262,29 @@ class MacroOut(BaseModel):
 class MacroApplied(BaseModel):
     ticket: TicketOut
     comment: CommentOut | None
+
+
+class WatcherAdd(BaseModel):
+    user_id: int
+
+
+class WatcherOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    user_id: int
+    display_name: str
+    is_staff: bool
+    created_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flatten_user(cls, value):
+        user = getattr(value, "user", None)
+        if user is None:
+            return value
+        return {
+            "user_id": value.user_id,
+            "display_name": user.display_name,
+            "is_staff": user.role != Role.CUSTOMER,
+            "created_at": value.created_at,
+        }

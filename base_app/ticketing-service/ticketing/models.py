@@ -128,6 +128,11 @@ class Ticket(Base):
     comments: Mapped[list["Comment"]] = relationship(
         back_populates="ticket", order_by=lambda: Comment.id, cascade="all, delete-orphan"
     )
+    watchers: Mapped[list["TicketWatcher"]] = relationship(
+        back_populates="ticket",
+        order_by=lambda: TicketWatcher.created_at,
+        cascade="all, delete-orphan",
+    )
 
 
 ticket_tags = Table(
@@ -206,3 +211,16 @@ class Macro(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class TicketWatcher(Base):
+    __tablename__ = "ticket_watchers"
+
+    ticket_id: Mapped[int] = mapped_column(
+        ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    ticket: Mapped[Ticket] = relationship(back_populates="watchers")
+    user: Mapped[User] = relationship(lazy="joined")

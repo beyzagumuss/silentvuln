@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from ticketing.audit import diff, record, snapshot
@@ -18,6 +18,7 @@ from ticketing.models import (
     Ticket,
     TicketPriority,
     TicketStatus,
+    TicketWatcher,
     User,
     ticket_tags,
 )
@@ -32,10 +33,14 @@ from ticketing.schemas import (
     TicketPage,
     TicketTagsUpdate,
     TicketUpdate,
+    WatcherAdd,
+    WatcherOut,
 )
 from ticketing.sla import apply_targets, overdue_clause, sync_resolution
 from ticketing.ticket_ops import (
     TRACKED_FIELDS,
+    add_watcher,
+    can_watch,
     change_priority,
     move_status,
     post_comment,
@@ -89,6 +94,9 @@ def create_ticket(
     apply_targets(db, ticket)
     db.add(ticket)
     record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
+    add_watcher(db, ticket, db.get(User, requester_id))
+    if is_staff(user):
+        add_watcher(db, ticket, user)
     db.commit()
     db.refresh(ticket)
     return ticket
@@ -102,6 +110,7 @@ def list_tickets(
     organization_id: int | None = None,
     tag: str | None = None,
     overdue: bool | None = None,
+    watching: bool | None = None,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(get_current_user),
@@ -127,6 +136,11 @@ def list_tickets(
     if overdue is not None:
         clause = overdue_clause(datetime.now(timezone.utc))
         stmt = stmt.where(clause if overdue else ~clause)
+    if watching is not None:
+        watched = exists().where(
+            TicketWatcher.ticket_id == Ticket.id, TicketWatcher.user_id == user.id
+        )
+        stmt = stmt.where(watched if watching else ~watched)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.scalars(
@@ -185,6 +199,8 @@ def update_ticket(
                     detail="Tickets can only be assigned to active staff",
                 )
         ticket.assignee_id = assignee_id
+        if assignee_id is not None:
+            add_watcher(db, ticket, assignee)
     if changes.get("subject") is not None:
         ticket.subject = changes["subject"].strip()
     if changes.get("priority") is not None:
@@ -277,3 +293,59 @@ def apply_macro_to_ticket(
     db.commit()
     db.refresh(ticket)
     return MacroApplied(ticket=ticket, comment=comment)
+
+
+def _visible_watchers(ticket: Ticket, viewer: User) -> list[TicketWatcher]:
+    if is_staff(viewer):
+        return list(ticket.watchers)
+    return [w for w in ticket.watchers if not is_staff(w.user)]
+
+
+@router.get("/{ticket_id}/watchers", response_model=list[WatcherOut])
+def list_watchers(
+    ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    return _visible_watchers(load_ticket(db, ticket_id, user), user)
+
+
+@router.post("/{ticket_id}/watchers", response_model=list[WatcherOut])
+def add_ticket_watcher(
+    ticket_id: int,
+    payload: WatcherAdd,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ticket = load_ticket(db, ticket_id, user)
+    target = db.get(User, payload.user_id)
+    if target is None or not can_watch(ticket, target):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This user cannot watch the ticket"
+        )
+    if not is_staff(user) and is_staff(target):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    if add_watcher(db, ticket, target):
+        record(db, "ticket.watcher_added", ticket, actor=user, details={"user_id": target.id})
+        response.status_code = status.HTTP_201_CREATED
+    db.commit()
+    db.refresh(ticket)
+    return _visible_watchers(ticket, user)
+
+
+@router.delete("/{ticket_id}/watchers/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_ticket_watcher(
+    ticket_id: int,
+    user_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    ticket = load_ticket(db, ticket_id, user)
+    if not is_staff(user) and user_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="You can only unwatch yourself")
+    watcher = db.get(TicketWatcher, (ticket.id, user_id))
+    if watcher is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not watching")
+    db.delete(watcher)
+    record(db, "ticket.watcher_removed", ticket, actor=user, details={"user_id": user_id})
+    db.commit()
