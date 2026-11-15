@@ -1,3 +1,5 @@
+"""Applying macros (canned responses) to tickets."""
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -26,6 +28,10 @@ def placeholder_values(ticket: Ticket, agent: User) -> dict[str, str]:
 
 
 def apply_macro(db: Session, ticket: Ticket, macro: Macro, agent: User) -> Comment | None:
+    """Run the macro's actions: comment, status, priority, tags.
+
+    An explicit status on the macro wins over the pending transition caused by the reply.
+    """
     if ticket.status == TicketStatus.CLOSED:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
 

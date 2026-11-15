@@ -1,11 +1,14 @@
+"""SLA targets and due-date bookkeeping."""
+
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from ticketing.models import SlaPolicy, Ticket, TicketPriority, TicketStatus, as_utc
+from ticketing.models import SlaPolicy, Ticket, TicketPriority, TicketStatus
 
+# (first response, resolution) in minutes, as agreed with the support leads.
 DEFAULT_TARGETS = {
     TicketPriority.URGENT: (60, 4 * 60),
     TicketPriority.HIGH: (4 * 60, 24 * 60),
@@ -31,12 +34,13 @@ def ensure_default_policies(db: Session) -> None:
 
 
 def apply_targets(db: Session, ticket: Ticket) -> None:
+    """(Re)compute due dates from the creation time and the current policy."""
     policy = db.scalar(select(SlaPolicy).where(SlaPolicy.priority == ticket.priority))
     if policy is None:
         ticket.first_response_due_at = None
         ticket.resolution_due_at = None
         return
-    opened = as_utc(ticket.created_at)
+    opened = ticket.created_at
     ticket.first_response_due_at = opened + timedelta(minutes=policy.first_response_minutes)
     ticket.resolution_due_at = opened + timedelta(minutes=policy.resolution_minutes)
 
@@ -55,6 +59,10 @@ def mark_first_response(ticket: Ticket, now: datetime) -> None:
 
 
 def overdue_clause(now: datetime) -> ColumnElement[bool]:
+    """Active tickets that missed a target.
+
+    Kept NULL-safe on purpose so that ``~overdue_clause(now)`` also works.
+    """
     missed_response = and_(
         Ticket.first_responded_at.is_(None),
         Ticket.first_response_due_at.is_not(None),

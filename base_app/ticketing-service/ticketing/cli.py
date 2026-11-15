@@ -1,3 +1,5 @@
+"""Small admin CLI. See ``python -m ticketing.cli --help``."""
+
 import argparse
 import getpass
 import sys
@@ -13,6 +15,7 @@ from ticketing.security import hash_password
 
 
 def create_admin(email: str, display_name: str) -> int:
+    """Create the first admin account (or another one)."""
     settings = get_settings()
     password = getpass.getpass("Password: ")
     if len(password) < MIN_PASSWORD_LENGTH:

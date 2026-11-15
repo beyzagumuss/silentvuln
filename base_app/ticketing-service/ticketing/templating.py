@@ -1,3 +1,5 @@
+"""Placeholder substitution for macro bodies (``{{ ticket.id }}`` style)."""
+
 import re
 from collections.abc import Mapping
 
@@ -19,4 +21,5 @@ def unknown_placeholders(template: str) -> set[str]:
 
 
 def render(template: str, values: Mapping[str, str]) -> str:
+    """Fill in known placeholders and leave anything else untouched."""
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), template)

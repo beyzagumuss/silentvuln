@@ -72,6 +72,7 @@ def test_unhandled_errors_return_generic_500(app, desk, login):
 
     assert resp.status_code == 500
     assert resp.json() == {"detail": "Internal server error", "request_id": "req-500"}
+    assert resp.headers["X-Request-ID"] == "req-500"
     assert "swordfish" not in resp.text
 
 
@@ -165,3 +166,18 @@ def test_rate_limit_key_ignores_email_case(app, client, make_user):
     )
 
     assert resp.status_code == 429
+
+
+def test_password_change_is_rate_limited(app, client, desk, login):
+    app.state.password_limiter = RateLimiter(limit=3, window_seconds=300)
+    headers = login(desk["agent"])
+
+    def attempt(current):
+        return client.post(
+            "/api/v1/auth/password",
+            headers=headers,
+            json={"current_password": current, "new_password": "a brand new passphrase"},
+        ).status_code
+
+    assert [attempt(f"guess number {i}") for i in range(3)] == [400, 400, 400]
+    assert attempt(DEFAULT_PASSWORD) == 429

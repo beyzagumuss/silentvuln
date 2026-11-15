@@ -1,3 +1,5 @@
+"""Password hashing and session token helpers."""
+
 import base64
 import hashlib
 import hmac
@@ -16,6 +18,7 @@ def _unb64(value: str) -> bytes:
 
 
 def hash_password(password: str, *, iterations: int) -> str:
+    """Return an encoded hash: ``pbkdf2_sha256$<iterations>$<salt>$<digest>``."""
     salt = secrets.token_bytes(SALT_BYTES)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return f"{ALGORITHM}${iterations}${_b64(salt)}${_b64(digest)}"
@@ -34,6 +37,7 @@ def verify_password(password: str, encoded: str) -> bool:
 
 
 def needs_rehash(encoded: str, *, iterations: int) -> bool:
+    """True when the stored hash was made with different parameters than we use now."""
     parts = encoded.split("$")
     return len(parts) != 4 or parts[0] != ALGORITHM or parts[1] != str(iterations)
 

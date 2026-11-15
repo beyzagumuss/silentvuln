@@ -1,3 +1,5 @@
+"""Ticket endpoints: CRUD, tags, comments, watchers, history and macros."""
+
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -32,12 +34,14 @@ from ticketing.schemas import (
     AuditEventOut,
     CommentCreate,
     CommentOut,
+    CustomerTicketOut,
     MacroApplied,
     TicketCreate,
     TicketOut,
     TicketPage,
     TicketTagsUpdate,
     TicketUpdate,
+    TicketView,
     WatcherAdd,
     WatcherOut,
 )
@@ -56,12 +60,18 @@ from ticketing.ticket_ops import (
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 
-@router.post("", response_model=TicketOut, status_code=status.HTTP_201_CREATED)
+def present(ticket: Ticket, viewer: User) -> TicketView:
+    model = TicketOut if is_staff(viewer) else CustomerTicketOut
+    return model.model_validate(ticket)
+
+
+@router.post("", response_model=TicketView, status_code=status.HTTP_201_CREATED)
 def create_ticket(
     payload: TicketCreate,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Staff open tickets on behalf of customers (phone calls, forwarded emails).
     if is_staff(user):
         if payload.organization_id is None or payload.requester_id is None:
             raise HTTPException(
@@ -84,6 +94,10 @@ def create_ticket(
         foreign_requester = payload.requester_id not in (None, user.id)
         if foreign_org or foreign_requester:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        if payload.priority is not None:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, detail="Priority is set by the support team"
+            )
         organization_id, requester_id = user.organization_id, user.id
 
     now = datetime.now(timezone.utc)
@@ -92,7 +106,7 @@ def create_ticket(
         requester_id=requester_id,
         subject=payload.subject.strip(),
         body=payload.body,
-        priority=payload.priority,
+        priority=payload.priority or TicketPriority.NORMAL,
         created_at=now,
         updated_at=now,
     )
@@ -105,7 +119,7 @@ def create_ticket(
     notify_ticket_received(db, ticket)
     db.commit()
     db.refresh(ticket)
-    return ticket
+    return present(ticket, user)
 
 
 @router.get("", response_model=TicketPage)
@@ -122,6 +136,7 @@ def list_tickets(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Tickets visible to the caller, newest first."""
     stmt = select(Ticket)
     if not is_staff(user):
         stmt = stmt.where(Ticket.organization_id == user.organization_id)
@@ -152,17 +167,19 @@ def list_tickets(
     items = db.scalars(
         stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc()).limit(limit).offset(offset)
     ).all()
-    return TicketPage(items=items, total=total, limit=limit, offset=offset)
+    return TicketPage(
+        items=[present(t, user) for t in items], total=total, limit=limit, offset=offset
+    )
 
 
-@router.get("/{ticket_id}", response_model=TicketOut)
+@router.get("/{ticket_id}", response_model=TicketView)
 def get_ticket(
     ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    return load_ticket(db, ticket_id, user)
+    return present(load_ticket(db, ticket_id, user), user)
 
 
-@router.patch("/{ticket_id}", response_model=TicketOut)
+@router.patch("/{ticket_id}", response_model=TicketView)
 def update_ticket(
     ticket_id: int,
     payload: TicketUpdate,
@@ -174,6 +191,7 @@ def update_ticket(
     before = snapshot(ticket, *TRACKED_FIELDS)
     previous_status = ticket.status
 
+    # Customers can close their tickets; everything else is a staff action.
     if not is_staff(user):
         if set(changes) != {"status"} or changes["status"] != TicketStatus.CLOSED:
             raise HTTPException(
@@ -193,7 +211,7 @@ def update_ticket(
         )
         notify_status_change(db, ticket, user, previous_status)
         db.commit()
-        return ticket
+        return present(ticket, user)
 
     if "status" in changes:
         move_status(ticket, changes["status"])
@@ -222,7 +240,7 @@ def update_ticket(
         notify_status_change(db, ticket, user, previous_status)
     db.commit()
     db.refresh(ticket)
-    return ticket
+    return present(ticket, user)
 
 
 @router.put("/{ticket_id}/tags", response_model=TicketOut)
@@ -308,6 +326,7 @@ def apply_macro_to_ticket(
 def _visible_watchers(ticket: Ticket, viewer: User) -> list[TicketWatcher]:
     if is_staff(viewer):
         return list(ticket.watchers)
+    # Customers don't get to see who on our side follows a ticket.
     return [w for w in ticket.watchers if not is_staff(w.user)]
 
 

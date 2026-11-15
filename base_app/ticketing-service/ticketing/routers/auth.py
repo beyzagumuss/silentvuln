@@ -42,11 +42,13 @@ def _check_login_rate(request: Request, email: str) -> None:
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """Exchange email and password for a bearer token."""
     settings = request.app.state.settings
     _check_login_rate(request, payload.email)
     user = db.scalar(select(User).where(User.email == payload.email))
 
     if user is None:
+        # Hash anyway so unknown emails take as long as wrong passwords.
         verify_password(payload.password, _dummy_hash(settings.password_hash_iterations))
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     if not verify_password(payload.password, user.password_hash) or not user.is_active:
@@ -54,6 +56,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
+    # Old hashes get upgraded the next time the user logs in.
     if needs_rehash(user.password_hash, iterations=settings.password_hash_iterations):
         user.password_hash = hash_password(
             payload.password, iterations=settings.password_hash_iterations
@@ -95,6 +98,13 @@ def change_password(
     session: ApiSession = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> None:
+    retry_after = request.app.state.password_limiter.hit(f"user:{session.user_id}")
+    if retry_after is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts, try again later",
+            headers={"Retry-After": str(retry_after)},
+        )
     user = db.get(User, session.user_id)
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")

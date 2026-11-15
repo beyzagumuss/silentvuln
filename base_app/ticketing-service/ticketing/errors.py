@@ -1,3 +1,5 @@
+"""Exception handlers so every error response has the same shape."""
+
 import logging
 
 from fastapi import FastAPI, Request, status
@@ -27,6 +29,7 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
+                # Don't echo submitted values back, they may contain passwords.
                 "detail": jsonable_encoder(exc.errors(), exclude={"input", "ctx"}),
                 "request_id": _request_id(request),
             },
@@ -35,7 +38,9 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("unhandled error on %s %s", request.method, request.url.path)
+        request_id = _request_id(request)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal server error", "request_id": _request_id(request)},
+            content={"detail": "Internal server error", "request_id": request_id},
+            headers={"X-Request-ID": request_id} if request_id else None,
         )

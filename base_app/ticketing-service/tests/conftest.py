@@ -117,6 +117,7 @@ def make_tag(db):
 
 @pytest.fixture
 def desk(make_org, make_user):
+    """Two orgs: two customers in the first, one in the other, plus an agent and an admin."""
     org = make_org("Northwind Traders")
     other_org = make_org("Contoso")
     return {

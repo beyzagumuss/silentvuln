@@ -1,3 +1,8 @@
+"""In-process sliding-window rate limiter.
+
+Fine while we run a single API instance. If we scale out this needs to move to Redis.
+"""
+
 import math
 import threading
 import time
@@ -16,6 +21,7 @@ class RateLimiter:
         self._lock = threading.Lock()
 
     def hit(self, key: str) -> float | None:
+        """Record a hit for ``key``. Returns None if allowed, else seconds until retry."""
         now = self._clock()
         with self._lock:
             hits = self._hits.setdefault(key, deque())
@@ -24,6 +30,7 @@ class RateLimiter:
             if len(hits) >= self.limit:
                 return max(1, math.ceil(hits[0] + self.window - now))
             hits.append(now)
+            # Don't let one-off keys pile up forever.
             if len(self._hits) > 10_000:
                 self._prune(now)
             return None

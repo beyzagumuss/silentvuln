@@ -1,3 +1,5 @@
+"""Request and response models for the public API."""
+
 from datetime import datetime
 from typing import Any
 
@@ -102,7 +104,7 @@ class TagOut(BaseModel):
 class TicketCreate(BaseModel):
     subject: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=20_000)
-    priority: TicketPriority = TicketPriority.NORMAL
+    priority: TicketPriority | None = None
     organization_id: int | None = None
     requester_id: int | None = None
 
@@ -114,24 +116,27 @@ class TicketUpdate(BaseModel):
     assignee_id: int | None = None
 
 
-class TicketOut(BaseModel):
+class CustomerTicketOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     organization_id: int
     requester_id: int
-    assignee_id: int | None
     subject: str
     body: str
     status: TicketStatus
     priority: TicketPriority
-    tags: list[str]
     created_at: datetime
     updated_at: datetime
+    resolved_at: datetime | None
+
+
+class TicketOut(CustomerTicketOut):
+    assignee_id: int | None
+    tags: list[str]
     first_response_due_at: datetime | None
     resolution_due_at: datetime | None
     first_responded_at: datetime | None
-    resolved_at: datetime | None
 
     @field_validator("tags", mode="before")
     @classmethod
@@ -139,8 +144,11 @@ class TicketOut(BaseModel):
         return [getattr(tag, "name", tag) for tag in value]
 
 
+TicketView = TicketOut | CustomerTicketOut
+
+
 class TicketPage(BaseModel):
-    items: list[TicketOut]
+    items: list[TicketView]
     total: int
     limit: int
     offset: int

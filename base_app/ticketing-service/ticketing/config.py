@@ -1,3 +1,5 @@
+"""Runtime settings, read from ``TICKETING_*`` environment variables or ``.env``."""
+
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,6 +12,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "json"
     session_ttl_hours: int = 12
+    # Existing hashes are upgraded on login when this changes.
     password_hash_iterations: int = 600_000
     notification_poll_seconds: float = 5.0
     notification_batch_size: int = 50

@@ -181,3 +181,16 @@ def test_customers_cannot_read_ticket_history(client, desk, login, make_ticket):
     resp = client.get(f"/api/v1/tickets/{ticket.id}/history", headers=login(desk["customer"]))
 
     assert resp.status_code == 403
+
+
+def test_audit_window_accepts_any_utc_offset(client, desk, login):
+    admin = login(desk["admin"])
+    now = datetime.now(timezone.utc)
+    istanbul = timezone(timedelta(hours=3))
+    since_local = (now - timedelta(minutes=30)).astimezone(istanbul).isoformat()
+    since_utc = (now - timedelta(minutes=30)).isoformat()
+
+    local = client.get("/api/v1/audit-events", headers=admin, params={"since": since_local})
+    utc = client.get("/api/v1/audit-events", headers=admin, params={"since": since_utc})
+
+    assert local.json()["total"] == utc.json()["total"] == 1

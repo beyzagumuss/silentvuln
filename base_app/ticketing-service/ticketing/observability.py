@@ -1,3 +1,5 @@
+"""Request ids, access logging and the JSON log formatter."""
+
 import json
 import logging
 import re
@@ -75,6 +77,7 @@ def install_request_context(app: FastAPI) -> None:
                 "request",
                 extra={
                     "method": request.method,
+                    # Path only - query strings can carry things we don't want in logs.
                     "path": request.url.path,
                     "status": status_code,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),

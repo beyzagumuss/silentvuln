@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import select
 
 from ticketing.models import SlaPolicy, Ticket, TicketPriority, TicketStatus
@@ -7,19 +8,33 @@ from ticketing.sla import DEFAULT_TARGETS
 
 
 def parse(value):
-    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    parsed = datetime.fromisoformat(value)
+    assert parsed.utcoffset() == timedelta(0)
+    return parsed
 
 
-def open_ticket(client, headers, priority="normal"):
-    return client.post(
-        "/api/v1/tickets",
-        headers=headers,
-        json={"subject": "Sync broken", "body": "Calendar sync stopped.", "priority": priority},
-    ).json()
+@pytest.fixture
+def open_ticket(client, desk, login):
+    def _open(priority="normal"):
+        resp = client.post(
+            "/api/v1/tickets",
+            headers=login(desk["agent"]),
+            json={
+                "subject": "Sync broken",
+                "body": "Calendar sync stopped.",
+                "priority": priority,
+                "organization_id": desk["org"].id,
+                "requester_id": desk["customer"].id,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    return _open
 
 
-def test_new_ticket_gets_due_dates_from_policy(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]), priority="urgent")
+def test_new_ticket_gets_due_dates_from_policy(client, desk, login, open_ticket):
+    ticket = open_ticket("urgent")
 
     created = parse(ticket["created_at"])
     first_response, resolution = DEFAULT_TARGETS[TicketPriority.URGENT]
@@ -28,8 +43,8 @@ def test_new_ticket_gets_due_dates_from_policy(client, desk, login):
     assert ticket["first_responded_at"] is None and ticket["resolved_at"] is None
 
 
-def test_priority_change_recalculates_from_creation_time(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]), priority="low")
+def test_priority_change_recalculates_from_creation_time(client, desk, login, open_ticket):
+    ticket = open_ticket("low")
 
     updated = client.patch(
         f"/api/v1/tickets/{ticket['id']}", headers=login(desk["agent"]), json={"priority": "high"}
@@ -40,8 +55,8 @@ def test_priority_change_recalculates_from_creation_time(client, desk, login):
     assert parse(updated["first_response_due_at"]) - created == timedelta(minutes=first_response)
 
 
-def test_first_public_staff_reply_counts_as_response(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_first_public_staff_reply_counts_as_response(client, desk, login, open_ticket):
+    ticket = open_ticket()
     agent = login(desk["agent"])
     url = f"/api/v1/tickets/{ticket['id']}"
 
@@ -57,8 +72,8 @@ def test_first_public_staff_reply_counts_as_response(client, desk, login):
     assert client.get(url, headers=agent).json()["first_responded_at"] == first
 
 
-def test_customer_reply_is_not_a_first_response(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_customer_reply_is_not_a_first_response(client, desk, login, open_ticket):
+    ticket = open_ticket()
     url = f"/api/v1/tickets/{ticket['id']}"
 
     client.post(f"{url}/comments", headers=login(desk["colleague"]), json={"body": "+1"})
@@ -66,8 +81,8 @@ def test_customer_reply_is_not_a_first_response(client, desk, login):
     assert client.get(url, headers=login(desk["agent"])).json()["first_responded_at"] is None
 
 
-def test_resolution_time_set_and_cleared_on_reopen(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_resolution_time_set_and_cleared_on_reopen(client, desk, login, open_ticket):
+    ticket = open_ticket()
     agent = login(desk["agent"])
     url = f"/api/v1/tickets/{ticket['id']}"
 
@@ -81,8 +96,8 @@ def test_resolution_time_set_and_cleared_on_reopen(client, desk, login):
     assert reopened["resolved_at"] is None
 
 
-def test_customer_reply_on_resolved_ticket_clears_resolution(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_customer_reply_on_resolved_ticket_clears_resolution(client, desk, login, open_ticket):
+    ticket = open_ticket()
     url = f"/api/v1/tickets/{ticket['id']}"
     client.patch(url, headers=login(desk["agent"]), json={"status": "resolved"})
 
@@ -92,8 +107,8 @@ def test_customer_reply_on_resolved_ticket_clears_resolution(client, desk, login
     assert body["status"] == "open" and body["resolved_at"] is None
 
 
-def test_customer_close_sets_resolution_time(client, desk, login):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_customer_close_sets_resolution_time(client, desk, login, open_ticket):
+    ticket = open_ticket()
 
     closed = client.patch(
         f"/api/v1/tickets/{ticket['id']}",
@@ -143,14 +158,14 @@ def test_customers_only_see_their_own_overdue_tickets(client, desk, login, make_
     assert resp.json()["total"] == 0
 
 
-def test_staff_list_policies_in_priority_order(client, desk, login):
+def test_staff_list_policies_in_priority_order(client, desk, login, open_ticket):
     resp = client.get("/api/v1/sla-policies", headers=login(desk["agent"]))
 
     assert [p["priority"] for p in resp.json()] == ["low", "normal", "high", "urgent"]
     assert client.get("/api/v1/sla-policies", headers=login(desk["customer"])).status_code == 403
 
 
-def test_admin_updates_policy_and_it_applies_to_new_tickets(client, desk, login, db):
+def test_admin_updates_policy_and_it_applies_to_new_tickets(client, desk, login, open_ticket, db):
     admin = login(desk["admin"])
 
     resp = client.put(
@@ -158,7 +173,7 @@ def test_admin_updates_policy_and_it_applies_to_new_tickets(client, desk, login,
         headers=admin,
         json={"first_response_minutes": 30, "resolution_minutes": 600},
     )
-    ticket = open_ticket(client, login(desk["customer"]))
+    ticket = open_ticket()
 
     assert resp.status_code == 200
     created = parse(ticket["created_at"])
@@ -168,8 +183,8 @@ def test_admin_updates_policy_and_it_applies_to_new_tickets(client, desk, login,
     assert policy.resolution_minutes == 600
 
 
-def test_policy_update_does_not_move_existing_tickets(client, desk, login, db):
-    ticket = open_ticket(client, login(desk["customer"]))
+def test_policy_update_does_not_move_existing_tickets(client, desk, login, open_ticket, db):
+    ticket = open_ticket()
 
     client.put(
         "/api/v1/sla-policies/normal",
@@ -182,7 +197,7 @@ def test_policy_update_does_not_move_existing_tickets(client, desk, login, db):
     assert stored.first_response_due_at.isoformat()[:19] == ticket["first_response_due_at"][:19]
 
 
-def test_policy_validation_and_permissions(client, desk, login):
+def test_policy_validation_and_permissions(client, desk, login, open_ticket):
     admin = login(desk["admin"])
 
     inverted = client.put(
@@ -210,7 +225,7 @@ def test_policy_validation_and_permissions(client, desk, login):
     assert agent.status_code == 403
 
 
-def test_policy_change_is_audited(client, desk, login):
+def test_policy_change_is_audited(client, desk, login, open_ticket):
     admin = login(desk["admin"])
     client.put(
         "/api/v1/sla-policies/urgent",

@@ -1,3 +1,9 @@
+"""Notification delivery worker.
+
+Polls the outbox, delivers due notifications and retries failures with backoff.
+Run a single instance: there is no row locking between workers yet.
+"""
+
 import argparse
 import logging
 import sys
@@ -27,6 +33,7 @@ def log_sender(notification: Notification, recipient: User) -> None:
 
 
 def retry_delay(attempts: int) -> timedelta:
+    """1, 2, 4, ... minutes, capped at an hour."""
     return timedelta(minutes=min(2 ** (attempts - 1), 60))
 
 
@@ -65,6 +72,10 @@ def process_due(
     max_attempts: int,
     now: datetime | None = None,
 ) -> int:
+    """Deliver up to ``batch_size`` due notifications.
+
+    Commits after each one so a single failure doesn't roll back the rest.
+    """
     now = now or datetime.now(timezone.utc)
     with session_factory() as db:
         ids = db.scalars(

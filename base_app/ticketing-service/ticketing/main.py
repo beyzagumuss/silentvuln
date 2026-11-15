@@ -1,3 +1,5 @@
+"""Application factory. ``ticketing.main:app`` is what uvicorn serves."""
+
 from fastapi import APIRouter, Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -22,6 +24,7 @@ from ticketing.routers import (
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the app. Tests pass their own ``Settings``."""
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
     engine = make_engine(settings.database_url)
@@ -31,6 +34,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     app.state.login_limiter = RateLimiter(
+        settings.login_rate_limit, settings.login_rate_window_seconds
+    )
+    app.state.password_limiter = RateLimiter(
         settings.login_rate_limit, settings.login_rate_window_seconds
     )
     install_error_handlers(app)

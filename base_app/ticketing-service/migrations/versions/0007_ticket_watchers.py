@@ -31,6 +31,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_ticket_watchers_user_id", "ticket_watchers", ["user_id"])
 
+    # Backfill: existing requesters and assignees start out as watchers.
     conn = op.get_bind()
     now = datetime.now(timezone.utc)
     rows = conn.execute(sa.text("SELECT id, requester_id, assignee_id FROM tickets")).all()

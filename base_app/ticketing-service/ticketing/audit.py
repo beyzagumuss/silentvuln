@@ -1,3 +1,9 @@
+"""Audit trail helpers.
+
+Events are added to the caller's session, so they commit (or roll back) together
+with the change they describe.
+"""
+
 import enum
 import re
 from datetime import datetime
@@ -23,6 +29,7 @@ def snapshot(obj: Base, *fields: str) -> dict[str, Any]:
 
 
 def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[Any]]:
+    """``{field: [old, new]}`` for the fields that changed."""
     return {
         name: [before.get(name), value]
         for name, value in after.items()
@@ -50,6 +57,7 @@ def record(
     actor: User | None,
     details: dict[str, Any] | None = None,
 ) -> AuditEvent:
+    """Stage an audit event for ``entity``. Flushes first if the entity has no id yet."""
     if getattr(entity, "id", None) is None:
         db.flush()
     event = AuditEvent(

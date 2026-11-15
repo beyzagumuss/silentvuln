@@ -1,3 +1,8 @@
+"""Who gets notified about what.
+
+Rows land in the ``notifications`` table; ``ticketing.worker`` delivers them.
+"""
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -45,6 +50,7 @@ def notify_ticket_received(db: Session, ticket: Ticket) -> None:
 
 
 def notify_comment(db: Session, ticket: Ticket, comment: Comment, author: User) -> None:
+    """Public replies go to every watcher; internal notes only to staff."""
     if comment.is_internal:
         kind, body = "internal_note", f"{author.display_name} added an internal note:\n\n"
     else:
@@ -71,5 +77,6 @@ def notify_status_change(db: Session, ticket: Ticket, actor: User, previous: Tic
         f"{actor.display_name} changed the status of #{ticket.id} "
         f"from {previous.value} to {ticket.status.value}."
     )
+    # The actor already knows, everyone else watching hears about it.
     for recipient in _watchers(db, ticket, actor):
         enqueue(db, recipient, ticket, "status_changed", body)

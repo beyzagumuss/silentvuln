@@ -1,3 +1,5 @@
+"""Tenant scoping helpers. Customers only ever see their own organization's data."""
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -18,6 +20,10 @@ def ensure_organization_access(user: User, organization_id: int) -> None:
 
 
 def load_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
+    """Fetch a ticket the user is allowed to see.
+
+    Other tenants' tickets give 404 rather than 403 so ids don't leak.
+    """
     ticket = db.get(Ticket, ticket_id)
     if ticket is None or not can_access_organization(user, ticket.organization_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")

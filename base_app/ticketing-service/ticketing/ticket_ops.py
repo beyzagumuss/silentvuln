@@ -1,3 +1,5 @@
+"""Ticket state changes shared by the REST handlers and macros."""
+
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
@@ -34,6 +36,7 @@ def touch(ticket: Ticket) -> None:
 
 
 def move_status(ticket: Ticket, target: TicketStatus) -> None:
+    """Validate and apply a status change using the staff transition rules."""
     if target == ticket.status:
         return
     if target not in STAFF_TRANSITIONS[ticket.status]:
@@ -82,6 +85,12 @@ def can_watch(ticket: Ticket, user: User) -> bool:
 def post_comment(
     db: Session, ticket: Ticket, author: User, body: str, *, is_internal: bool
 ) -> Comment:
+    """Add a comment and apply the usual side effects.
+
+    - staff replies count as the first response and move open tickets to pending
+    - customer replies reopen pending/resolved tickets
+    - watchers get notified
+    """
     if ticket.status == TicketStatus.CLOSED:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
 

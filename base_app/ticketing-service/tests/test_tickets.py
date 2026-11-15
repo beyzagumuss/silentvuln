@@ -16,7 +16,6 @@ def test_customer_opens_ticket_for_own_org(client, desk, login):
     assert body["organization_id"] == desk["org"].id
     assert body["requester_id"] == desk["customer"].id
     assert body["status"] == "open" and body["priority"] == "normal"
-    assert body["tags"] == []
 
 
 def test_customer_cannot_open_ticket_for_another_org(client, desk, login):
@@ -212,3 +211,49 @@ def test_outsider_cannot_update(client, desk, login, make_ticket):
 def test_tickets_require_authentication(client):
     assert client.get("/api/v1/tickets").status_code == 401
     assert client.post("/api/v1/tickets", json={"subject": "x", "body": "y"}).status_code == 401
+
+
+def test_customer_view_hides_internal_fields(client, desk, login, make_ticket, make_tag):
+    make_tag("churn-risk")
+    ticket = make_ticket(desk["customer"], assignee_id=desk["agent"].id)
+    agent = login(desk["agent"])
+    client.put(f"/api/v1/tickets/{ticket.id}/tags", headers=agent, json={"names": ["churn-risk"]})
+    customer = login(desk["customer"])
+    hidden = {
+        "tags",
+        "assignee_id",
+        "first_response_due_at",
+        "resolution_due_at",
+        "first_responded_at",
+    }
+
+    single = client.get(f"/api/v1/tickets/{ticket.id}", headers=customer).json()
+    listed = client.get("/api/v1/tickets", headers=customer).json()["items"][0]
+    closed = client.patch(
+        f"/api/v1/tickets/{ticket.id}", headers=customer, json={"status": "closed"}
+    ).json()
+    staff = client.get(f"/api/v1/tickets/{ticket.id}", headers=agent).json()
+
+    for body in (single, listed, closed):
+        assert hidden.isdisjoint(body), body
+        assert "churn-risk" not in str(body)
+    assert hidden <= set(staff)
+
+
+def test_customer_cannot_choose_priority(client, desk, login):
+    resp = client.post(
+        "/api/v1/tickets",
+        headers=login(desk["customer"]),
+        json={"subject": "Everything is down", "body": "...", "priority": "urgent"},
+    )
+
+    assert resp.status_code == 403
+
+
+def test_timestamps_are_returned_in_utc(client, desk, login, make_ticket):
+    ticket = make_ticket(desk["customer"])
+
+    body = client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).json()
+
+    for field in ("created_at", "updated_at"):
+        assert body[field].endswith("+00:00") or body[field].endswith("Z"), field
