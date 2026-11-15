@@ -33,9 +33,7 @@ def create_admin(email: str, display_name: str) -> int:
                 email=email,
                 display_name=display_name,
                 role=Role.ADMIN,
-                password_hash=hash_password(
-                    password, iterations=settings.password_hash_iterations
-                ),
+                password_hash=hash_password(password, iterations=settings.password_hash_iterations),
             )
         )
         db.commit()

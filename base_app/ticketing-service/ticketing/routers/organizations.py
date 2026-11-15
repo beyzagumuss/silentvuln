@@ -24,7 +24,9 @@ def create_organization(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Organization already exists")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="Organization already exists"
+        ) from None
     db.refresh(org)
     return org
 

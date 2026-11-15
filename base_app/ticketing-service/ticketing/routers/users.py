@@ -22,7 +22,10 @@ def create_user(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    if payload.organization_id is not None and db.get(Organization, payload.organization_id) is None:
+    if (
+        payload.organization_id is not None
+        and db.get(Organization, payload.organization_id) is None
+    ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown organization")
 
     user = User(
@@ -39,7 +42,7 @@ def create_user(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Email already registered")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="Email already registered") from None
     db.refresh(user)
     return user
 

@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ticketing.models import Role
+from ticketing.models import Role, TicketPriority, TicketStatus
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -81,3 +81,80 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: datetime
     last_login_at: datetime | None
+
+
+TAG_PATTERN = "^[a-z0-9][a-z0-9-]{0,39}$"
+
+
+class TagCreate(BaseModel):
+    name: str = Field(pattern=TAG_PATTERN)
+
+
+class TagOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class TicketCreate(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=20_000)
+    priority: TicketPriority = TicketPriority.NORMAL
+    organization_id: int | None = None
+    requester_id: int | None = None
+
+
+class TicketUpdate(BaseModel):
+    subject: str | None = Field(default=None, min_length=1, max_length=200)
+    status: TicketStatus | None = None
+    priority: TicketPriority | None = None
+    assignee_id: int | None = None
+
+
+class TicketOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    organization_id: int
+    requester_id: int
+    assignee_id: int | None
+    subject: str
+    body: str
+    status: TicketStatus
+    priority: TicketPriority
+    tags: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tag_names(cls, value):
+        return [getattr(tag, "name", tag) for tag in value]
+
+
+class TicketPage(BaseModel):
+    items: list[TicketOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class TicketTagsUpdate(BaseModel):
+    names: list[str] = Field(max_length=20)
+
+
+class CommentCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=20_000)
+    is_internal: bool = False
+
+
+class CommentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ticket_id: int
+    author_id: int
+    body: str
+    is_internal: bool
+    created_at: datetime

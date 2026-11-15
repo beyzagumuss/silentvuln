@@ -1,6 +1,7 @@
 from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
 
-from ticketing.models import Role, User
+from ticketing.models import Role, Ticket, User
 
 
 def is_staff(user: User) -> bool:
@@ -14,3 +15,10 @@ def can_access_organization(user: User, organization_id: int) -> bool:
 def ensure_organization_access(user: User, organization_id: int) -> None:
     if not can_access_organization(user, organization_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
+def load_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None or not can_access_organization(user, ticket.organization_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    return ticket

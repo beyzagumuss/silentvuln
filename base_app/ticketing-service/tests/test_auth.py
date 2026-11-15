@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from ticketing.models import ApiSession, Role, User
 from tests.conftest import DEFAULT_PASSWORD
+from ticketing.models import ApiSession, Role, User
 
 
 def test_login_and_me(client, make_user, login):

@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from ticketing.config import Settings
 from ticketing.main import create_app
-from ticketing.models import Base, Organization, Role, User
+from ticketing.models import Base, Organization, Role, Tag, Ticket, User
 from ticketing.security import hash_password
 
 TEST_ITERATIONS = 1_000
@@ -53,8 +53,9 @@ def make_org(db):
 def make_user(db):
     counter = iter(range(1, 10_000))
 
-    def _make(role=Role.AGENT, organization=None, email=None, password=DEFAULT_PASSWORD,
-              is_active=True):
+    def _make(
+        role=Role.AGENT, organization=None, email=None, password=DEFAULT_PASSWORD, is_active=True
+    ):
         user = User(
             email=email or f"{role.value}{next(counter)}@example.com",
             display_name=f"{role.value.title()} User",
@@ -73,10 +74,51 @@ def make_user(db):
 @pytest.fixture
 def login(client):
     def _login(user, password=DEFAULT_PASSWORD):
-        resp = client.post(
-            "/api/v1/auth/login", json={"email": user.email, "password": password}
-        )
+        resp = client.post("/api/v1/auth/login", json={"email": user.email, "password": password})
         assert resp.status_code == 200, resp.text
         return {"Authorization": f"Bearer {resp.json()['access_token']}"}
 
     return _login
+
+
+@pytest.fixture
+def make_ticket(db):
+    def _make(requester, subject="Printer on fire", **fields):
+        ticket = Ticket(
+            organization_id=requester.organization_id,
+            requester_id=requester.id,
+            subject=subject,
+            body=fields.pop("body", "It is literally on fire."),
+            **fields,
+        )
+        db.add(ticket)
+        db.commit()
+        return ticket
+
+    return _make
+
+
+@pytest.fixture
+def make_tag(db):
+    def _make(name):
+        tag = Tag(name=name)
+        db.add(tag)
+        db.commit()
+        return tag
+
+    return _make
+
+
+@pytest.fixture
+def desk(make_org, make_user):
+    org = make_org("Northwind Traders")
+    other_org = make_org("Contoso")
+    return {
+        "org": org,
+        "other_org": other_org,
+        "customer": make_user(role=Role.CUSTOMER, organization=org),
+        "colleague": make_user(role=Role.CUSTOMER, organization=org),
+        "outsider": make_user(role=Role.CUSTOMER, organization=other_org),
+        "agent": make_user(role=Role.AGENT),
+        "admin": make_user(role=Role.ADMIN),
+    }

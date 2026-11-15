@@ -30,8 +30,12 @@ def test_created_password_is_not_stored_in_plaintext(client, make_user, login, d
     client.post(
         "/api/v1/users",
         headers=headers,
-        json={"email": "new@example.com", "display_name": "New Agent", "role": "agent",
-              "password": "long enough password"},
+        json={
+            "email": "new@example.com",
+            "display_name": "New Agent",
+            "role": "agent",
+            "password": "long enough password",
+        },
     )
 
     stored = db.query(User).filter_by(email="new@example.com").one().password_hash
@@ -45,8 +49,12 @@ def test_agent_cannot_create_users(client, make_user, login):
     resp = client.post(
         "/api/v1/users",
         headers=headers,
-        json={"email": "x@example.com", "display_name": "X", "role": "agent",
-              "password": "long enough password"},
+        json={
+            "email": "x@example.com",
+            "display_name": "X",
+            "role": "agent",
+            "password": "long enough password",
+        },
     )
 
     assert resp.status_code == 403
@@ -58,8 +66,12 @@ def test_customer_needs_organization(client, make_user, login):
     resp = client.post(
         "/api/v1/users",
         headers=headers,
-        json={"email": "c@example.com", "display_name": "C", "role": "customer",
-              "password": "long enough password"},
+        json={
+            "email": "c@example.com",
+            "display_name": "C",
+            "role": "customer",
+            "password": "long enough password",
+        },
     )
 
     assert resp.status_code == 422
@@ -84,8 +96,12 @@ def test_duplicate_email_conflicts(client, make_user, login):
     resp = client.post(
         "/api/v1/users",
         headers=headers,
-        json={"email": "taken@example.com", "display_name": "T", "role": "agent",
-              "password": "long enough password"},
+        json={
+            "email": "taken@example.com",
+            "display_name": "T",
+            "role": "agent",
+            "password": "long enough password",
+        },
     )
 
     assert resp.status_code == 409
