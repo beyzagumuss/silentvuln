@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ticketing.audit import record
 from ticketing.auth import require_admin, require_staff
 from ticketing.db import get_db
 from ticketing.models import Tag, User
@@ -17,10 +18,13 @@ def list_tags(_: User = Depends(require_staff), db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=TagOut, status_code=status.HTTP_201_CREATED)
-def create_tag(payload: TagCreate, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_tag(
+    payload: TagCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)
+):
     tag = Tag(name=payload.name)
     db.add(tag)
     try:
+        record(db, "tag.created", tag, actor=admin, details={"name": tag.name})
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -30,9 +34,10 @@ def create_tag(payload: TagCreate, _: User = Depends(require_admin), db: Session
 
 
 @router.delete("/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_tag(tag_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def delete_tag(tag_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     tag = db.get(Tag, tag_id)
     if tag is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
+    record(db, "tag.deleted", tag, actor=admin, details={"name": tag.name})
     db.delete(tag)
     db.commit()

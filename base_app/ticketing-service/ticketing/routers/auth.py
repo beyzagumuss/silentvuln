@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from ticketing.audit import record
 from ticketing.auth import get_current_session, get_current_user
 from ticketing.db import get_db
 from ticketing.models import ApiSession, User
@@ -36,6 +37,8 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         verify_password(payload.password, _dummy_hash(settings.password_hash_iterations))
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
     if not verify_password(payload.password, user.password_hash) or not user.is_active:
+        record(db, "auth.login_failed", user, actor=None)
+        db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     if needs_rehash(user.password_hash, iterations=settings.password_hash_iterations):
@@ -53,6 +56,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     )
     user.last_login_at = now
     db.add(session)
+    record(db, "auth.login", user, actor=user)
     db.commit()
     return TokenResponse(access_token=token, expires_at=session.expires_at)
 
@@ -62,6 +66,7 @@ def logout(
     session: ApiSession = Depends(get_current_session), db: Session = Depends(get_db)
 ) -> None:
     session.revoked_at = datetime.now(timezone.utc)
+    record(db, "auth.logout", session.user, actor=session.user)
     db.commit()
 
 
@@ -93,4 +98,5 @@ def change_password(
         )
         .values(revoked_at=datetime.now(timezone.utc))
     )
+    record(db, "auth.password_changed", user, actor=user)
     db.commit()

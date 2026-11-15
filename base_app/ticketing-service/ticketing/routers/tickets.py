@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ticketing.audit import diff, record, snapshot
 from ticketing.auth import get_current_user, require_staff
 from ticketing.db import get_db
 from ticketing.models import (
+    AuditEvent,
     Comment,
     Organization,
     Role,
@@ -19,6 +21,7 @@ from ticketing.models import (
 )
 from ticketing.permissions import is_staff, load_ticket
 from ticketing.schemas import (
+    AuditEventOut,
     CommentCreate,
     CommentOut,
     TicketCreate,
@@ -36,6 +39,9 @@ STAFF_TRANSITIONS = {
     TicketStatus.RESOLVED: {TicketStatus.OPEN, TicketStatus.CLOSED},
     TicketStatus.CLOSED: {TicketStatus.OPEN},
 }
+
+
+TRACKED_FIELDS = ("status", "priority", "assignee_id", "subject")
 
 
 def _touch(ticket: Ticket) -> None:
@@ -66,13 +72,9 @@ def create_ticket(
             )
         organization_id, requester_id = payload.organization_id, requester.id
     else:
-        if payload.organization_id not in (
-            None,
-            user.organization_id,
-        ) or payload.requester_id not in (
-            None,
-            user.id,
-        ):
+        foreign_org = payload.organization_id not in (None, user.organization_id)
+        foreign_requester = payload.requester_id not in (None, user.id)
+        if foreign_org or foreign_requester:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
         organization_id, requester_id = user.organization_id, user.id
 
@@ -84,6 +86,7 @@ def create_ticket(
         priority=payload.priority,
     )
     db.add(ticket)
+    record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
     db.commit()
     db.refresh(ticket)
     return ticket
@@ -142,6 +145,7 @@ def update_ticket(
 ):
     ticket = load_ticket(db, ticket_id, user)
     changes = payload.model_dump(exclude_unset=True)
+    before = snapshot(ticket, *TRACKED_FIELDS)
 
     if not is_staff(user):
         if set(changes) != {"status"} or changes["status"] != TicketStatus.CLOSED:
@@ -152,6 +156,13 @@ def update_ticket(
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
         ticket.status = TicketStatus.CLOSED
         _touch(ticket)
+        record(
+            db,
+            "ticket.updated",
+            ticket,
+            actor=user,
+            details=diff(before, snapshot(ticket, "status")),
+        )
         db.commit()
         return ticket
 
@@ -178,7 +189,10 @@ def update_ticket(
     if changes.get("priority") is not None:
         ticket.priority = changes["priority"]
 
-    _touch(ticket)
+    delta = diff(before, snapshot(ticket, *TRACKED_FIELDS))
+    if delta:
+        _touch(ticket)
+        record(db, "ticket.updated", ticket, actor=user, details=delta)
     db.commit()
     db.refresh(ticket)
     return ticket
@@ -200,11 +214,26 @@ def set_ticket_tags(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Unknown tags: {', '.join(sorted(missing))}",
         )
+    previous = [t.name for t in ticket.tags]
     ticket.tags = list(tags)
-    _touch(ticket)
+    if previous != names:
+        _touch(ticket)
+        record(db, "ticket.tags_changed", ticket, actor=user, details={"tags": [previous, names]})
     db.commit()
     db.refresh(ticket)
     return ticket
+
+
+@router.get("/{ticket_id}/history", response_model=list[AuditEventOut])
+def ticket_history(
+    ticket_id: int, user: User = Depends(require_staff), db: Session = Depends(get_db)
+):
+    ticket = load_ticket(db, ticket_id, user)
+    return db.scalars(
+        select(AuditEvent)
+        .where(AuditEvent.entity_type == "ticket", AuditEvent.entity_id == ticket.id)
+        .order_by(AuditEvent.id)
+    ).all()
 
 
 @router.get("/{ticket_id}/comments", response_model=list[CommentOut])
@@ -238,11 +267,21 @@ def add_comment(
         ticket_id=ticket.id, author_id=user.id, body=payload.body, is_internal=payload.is_internal
     )
     db.add(comment)
+    record(db, "comment.created", comment, actor=user, details={"ticket_id": ticket.id})
+    previous_status = ticket.status
     if not payload.is_internal:
         if staff and ticket.status == TicketStatus.OPEN:
             ticket.status = TicketStatus.PENDING
         elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
             ticket.status = TicketStatus.OPEN
+    if ticket.status != previous_status:
+        record(
+            db,
+            "ticket.updated",
+            ticket,
+            actor=user,
+            details={"status": [previous_status.value, ticket.status.value]},
+        )
     _touch(ticket)
     db.commit()
     db.refresh(comment)

@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ticketing.audit import record
 from ticketing.auth import get_current_user, require_admin, require_staff
 from ticketing.db import get_db
 from ticketing.models import Organization, User
@@ -15,12 +16,13 @@ router = APIRouter(prefix="/organizations", tags=["organizations"])
 @router.post("", response_model=OrganizationOut, status_code=status.HTTP_201_CREATED)
 def create_organization(
     payload: OrganizationCreate,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     org = Organization(name=payload.name.strip(), plan=payload.plan)
     db.add(org)
     try:
+        record(db, "organization.created", org, actor=admin, details={"plan": org.plan})
         db.commit()
     except IntegrityError:
         db.rollback()

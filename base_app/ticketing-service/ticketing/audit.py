@@ -1,0 +1,58 @@
+import enum
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from ticketing.db import Base
+from ticketing.models import AuditEvent, Comment, Organization, User
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, enum.Enum):
+        return value.value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def snapshot(obj: Base, *fields: str) -> dict[str, Any]:
+    return {name: _jsonable(getattr(obj, name)) for name in fields}
+
+
+def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[Any]]:
+    return {
+        name: [before.get(name), value]
+        for name, value in after.items()
+        if before.get(name) != value
+    }
+
+
+def _organization_of(entity: Base) -> int | None:
+    if isinstance(entity, Organization):
+        return entity.id
+    if isinstance(entity, Comment):
+        return entity.ticket.organization_id
+    return getattr(entity, "organization_id", None)
+
+
+def record(
+    db: Session,
+    action: str,
+    entity: Base,
+    *,
+    actor: User | None,
+    details: dict[str, Any] | None = None,
+) -> AuditEvent:
+    if getattr(entity, "id", None) is None:
+        db.flush()
+    event = AuditEvent(
+        action=action,
+        entity_type=type(entity).__tablename__.removesuffix("s"),
+        entity_id=entity.id,
+        actor_id=actor.id if actor else None,
+        organization_id=_organization_of(entity),
+        details=details or None,
+    )
+    db.add(event)
+    return event

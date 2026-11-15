@@ -5,6 +5,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ticketing.audit import diff, record, snapshot
 from ticketing.auth import get_current_user, require_admin, require_staff
 from ticketing.db import get_db
 from ticketing.models import ApiSession, Organization, User
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/users", tags=["users"])
 def create_user(
     payload: UserCreate,
     request: Request,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     if (
@@ -39,6 +40,13 @@ def create_user(
     )
     db.add(user)
     try:
+        record(
+            db,
+            "user.created",
+            user,
+            actor=admin,
+            details={"email": user.email, "role": user.role.value},
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -86,6 +94,7 @@ def update_user(
     if payload.is_active is False and user.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate yourself")
 
+    before = snapshot(user, "display_name", "is_active")
     if payload.display_name is not None:
         user.display_name = payload.display_name.strip()
     if payload.is_active is not None:
@@ -96,6 +105,9 @@ def update_user(
                 .where(ApiSession.user_id == user.id, ApiSession.revoked_at.is_(None))
                 .values(revoked_at=datetime.now(timezone.utc))
             )
+    changes = diff(before, snapshot(user, "display_name", "is_active"))
+    if changes:
+        record(db, "user.updated", user, actor=admin, details=changes)
     db.commit()
     db.refresh(user)
     return user

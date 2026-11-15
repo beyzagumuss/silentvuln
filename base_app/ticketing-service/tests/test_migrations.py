@@ -21,3 +21,6 @@ def test_migrations_match_models(tmp_path):
     for table in Base.metadata.sorted_tables:
         migrated = {c["name"] for c in inspector.get_columns(table.name)}
         assert migrated == {c.name for c in table.columns}, table.name
+
+        migrated_indexes = {i["name"] for i in inspector.get_indexes(table.name)}
+        assert migrated_indexes == {i.name for i in table.indexes}, table.name
