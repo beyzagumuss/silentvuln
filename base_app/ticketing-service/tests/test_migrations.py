@@ -24,3 +24,20 @@ def test_migrations_match_models(tmp_path):
 
         migrated_indexes = {i["name"] for i in inspector.get_indexes(table.name)}
         assert migrated_indexes == {i.name for i in table.indexes}, table.name
+
+
+def test_migrations_seed_default_sla_policies(tmp_path):
+    from ticketing.sla import DEFAULT_TARGETS
+
+    url = f"sqlite:///{tmp_path / 'seeded.db'}"
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "head")
+
+    with create_engine(url).connect() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT priority, first_response_minutes, resolution_minutes FROM sla_policies"
+        ).all()
+
+    assert {r[0]: (r[1], r[2]) for r in rows} == {p.value: t for p, t in DEFAULT_TARGETS.items()}

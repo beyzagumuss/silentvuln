@@ -127,6 +127,10 @@ class TicketOut(BaseModel):
     tags: list[str]
     created_at: datetime
     updated_at: datetime
+    first_response_due_at: datetime | None
+    resolution_due_at: datetime | None
+    first_responded_at: datetime | None
+    resolved_at: datetime | None
 
     @field_validator("tags", mode="before")
     @classmethod
@@ -179,3 +183,26 @@ class AuditEventPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+MAX_SLA_MINUTES = 60 * 24 * 90
+
+
+class SlaPolicyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    priority: TicketPriority
+    first_response_minutes: int
+    resolution_minutes: int
+    updated_at: datetime
+
+
+class SlaPolicyUpdate(BaseModel):
+    first_response_minutes: int = Field(ge=1, le=MAX_SLA_MINUTES)
+    resolution_minutes: int = Field(ge=1, le=MAX_SLA_MINUTES)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "SlaPolicyUpdate":
+        if self.resolution_minutes < self.first_response_minutes:
+            raise ValueError("resolution target cannot be shorter than first response target")
+        return self

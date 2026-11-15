@@ -5,6 +5,7 @@ from ticketing.config import Settings
 from ticketing.main import create_app
 from ticketing.models import Base, Organization, Role, Tag, Ticket, User
 from ticketing.security import hash_password
+from ticketing.sla import ensure_default_policies
 
 TEST_ITERATIONS = 1_000
 DEFAULT_PASSWORD = "correct horse battery"
@@ -22,6 +23,9 @@ def settings(tmp_path):
 def app(settings):
     app = create_app(settings)
     Base.metadata.create_all(app.state.engine)
+    with app.state.session_factory() as session:
+        ensure_default_policies(session)
+        session.commit()
     yield app
     app.state.engine.dispose()
 

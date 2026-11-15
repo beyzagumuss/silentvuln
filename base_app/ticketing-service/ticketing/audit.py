@@ -1,4 +1,5 @@
 import enum
+import re
 from datetime import datetime
 from typing import Any
 
@@ -28,6 +29,10 @@ def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[Any]]:
     }
 
 
+def _entity_type(entity: Base) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", type(entity).__name__).lower()
+
+
 def _organization_of(entity: Base) -> int | None:
     if isinstance(entity, Organization):
         return entity.id
@@ -48,7 +53,7 @@ def record(
         db.flush()
     event = AuditEvent(
         action=action,
-        entity_type=type(entity).__tablename__.removesuffix("s"),
+        entity_type=_entity_type(entity),
         entity_id=entity.id,
         actor_id=actor.id if actor else None,
         organization_id=_organization_of(entity),

@@ -30,6 +30,7 @@ from ticketing.schemas import (
     TicketTagsUpdate,
     TicketUpdate,
 )
+from ticketing.sla import apply_targets, mark_first_response, overdue_clause, sync_resolution
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
@@ -78,13 +79,17 @@ def create_ticket(
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
         organization_id, requester_id = user.organization_id, user.id
 
+    now = datetime.now(timezone.utc)
     ticket = Ticket(
         organization_id=organization_id,
         requester_id=requester_id,
         subject=payload.subject.strip(),
         body=payload.body,
         priority=payload.priority,
+        created_at=now,
+        updated_at=now,
     )
+    apply_targets(db, ticket)
     db.add(ticket)
     record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
     db.commit()
@@ -99,6 +104,7 @@ def list_tickets(
     assignee_id: int | None = None,
     organization_id: int | None = None,
     tag: str | None = None,
+    overdue: bool | None = None,
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(get_current_user),
@@ -121,6 +127,9 @@ def list_tickets(
             .join(Tag, Tag.id == ticket_tags.c.tag_id)
             .where(Tag.name == tag)
         )
+    if overdue is not None:
+        clause = overdue_clause(datetime.now(timezone.utc))
+        stmt = stmt.where(clause if overdue else ~clause)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.scalars(
@@ -155,6 +164,7 @@ def update_ticket(
         if ticket.status == TicketStatus.CLOSED:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
         ticket.status = TicketStatus.CLOSED
+        sync_resolution(ticket, datetime.now(timezone.utc))
         _touch(ticket)
         record(
             db,
@@ -186,11 +196,13 @@ def update_ticket(
         ticket.assignee_id = assignee_id
     if changes.get("subject") is not None:
         ticket.subject = changes["subject"].strip()
-    if changes.get("priority") is not None:
+    if changes.get("priority") is not None and changes["priority"] != ticket.priority:
         ticket.priority = changes["priority"]
+        apply_targets(db, ticket)
 
     delta = diff(before, snapshot(ticket, *TRACKED_FIELDS))
     if delta:
+        sync_resolution(ticket, datetime.now(timezone.utc))
         _touch(ticket)
         record(db, "ticket.updated", ticket, actor=user, details=delta)
     db.commit()
@@ -269,12 +281,16 @@ def add_comment(
     db.add(comment)
     record(db, "comment.created", comment, actor=user, details={"ticket_id": ticket.id})
     previous_status = ticket.status
+    now = datetime.now(timezone.utc)
     if not payload.is_internal:
+        if staff:
+            mark_first_response(ticket, now)
         if staff and ticket.status == TicketStatus.OPEN:
             ticket.status = TicketStatus.PENDING
         elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
             ticket.status = TicketStatus.OPEN
     if ticket.status != previous_status:
+        sync_resolution(ticket, now)
         record(
             db,
             "ticket.updated",
