@@ -13,6 +13,17 @@ alembic upgrade head
 uvicorn ticketing.main:app --reload
 ```
 
+## Notification worker
+
+Ticket events are written to the `notifications` table and delivered by a separate process:
+
+```
+python -m ticketing.worker          # poll forever
+python -m ticketing.worker --once   # process one batch and exit
+```
+
+Failed deliveries are retried with exponential backoff (up to `TICKETING_NOTIFICATION_MAX_ATTEMPTS`).
+
 ## Tests
 
 ```

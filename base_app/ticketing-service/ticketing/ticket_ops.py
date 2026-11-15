@@ -15,6 +15,7 @@ from ticketing.models import (
     TicketWatcher,
     User,
 )
+from ticketing.notifications import notify_comment
 from ticketing.permissions import is_staff
 from ticketing.sla import apply_targets, mark_first_response, sync_resolution
 
@@ -110,4 +111,6 @@ def post_comment(
             details={"status": [previous_status.value, ticket.status.value]},
         )
     touch(ticket)
+    db.flush()
+    notify_comment(db, ticket, comment, author)
     return comment

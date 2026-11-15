@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from ticketing.audit import diff, record, snapshot
 from ticketing.models import Comment, Macro, Ticket, TicketStatus, User
+from ticketing.notifications import notify_status_change
 from ticketing.templating import render
 from ticketing.ticket_ops import (
     TRACKED_FIELDS,
@@ -37,7 +38,9 @@ def apply_macro(db: Session, ticket: Ticket, macro: Macro, agent: User) -> Comme
         body = render(macro.comment_body, placeholder_values(ticket, agent))
         comment = post_comment(db, ticket, agent, body, is_internal=macro.comment_is_internal)
     if macro.set_status is not None:
+        status_before = ticket.status
         move_status(ticket, macro.set_status)
+        notify_status_change(db, ticket, agent, status_before)
     if macro.set_priority is not None:
         change_priority(db, ticket, macro.set_priority)
     if extra_tags:

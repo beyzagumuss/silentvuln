@@ -5,7 +5,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from ticketing import __version__, models  # noqa: F401
 from ticketing.config import Settings, get_settings
 from ticketing.db import get_db, make_engine
-from ticketing.routers import audit, auth, macros, organizations, sla, tags, tickets, users
+from ticketing.routers import (
+    audit,
+    auth,
+    macros,
+    notifications,
+    organizations,
+    sla,
+    tags,
+    tickets,
+    users,
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,6 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(tags.router)
     api.include_router(sla.router)
     api.include_router(macros.router)
+    api.include_router(notifications.router)
     api.include_router(audit.router)
     app.include_router(api)
 

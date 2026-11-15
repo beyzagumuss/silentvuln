@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ticketing.models import Role, TicketPriority, TicketStatus
+from ticketing.models import NotificationStatus, Role, TicketPriority, TicketStatus
 from ticketing.templating import unknown_placeholders
 
 MIN_PASSWORD_LENGTH = 12
@@ -288,3 +288,16 @@ class WatcherOut(BaseModel):
             "is_staff": user.role != Role.CUSTOMER,
             "created_at": value.created_at,
         }
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ticket_id: int | None
+    kind: str
+    subject: str
+    body: str
+    status: NotificationStatus
+    created_at: datetime
+    sent_at: datetime | None

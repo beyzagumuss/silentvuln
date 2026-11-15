@@ -22,6 +22,11 @@ from ticketing.models import (
     User,
     ticket_tags,
 )
+from ticketing.notifications import (
+    notify_assigned,
+    notify_status_change,
+    notify_ticket_received,
+)
 from ticketing.permissions import is_staff, load_ticket
 from ticketing.schemas import (
     AuditEventOut,
@@ -97,6 +102,7 @@ def create_ticket(
     add_watcher(db, ticket, db.get(User, requester_id))
     if is_staff(user):
         add_watcher(db, ticket, user)
+    notify_ticket_received(db, ticket)
     db.commit()
     db.refresh(ticket)
     return ticket
@@ -166,6 +172,7 @@ def update_ticket(
     ticket = load_ticket(db, ticket_id, user)
     changes = payload.model_dump(exclude_unset=True)
     before = snapshot(ticket, *TRACKED_FIELDS)
+    previous_status = ticket.status
 
     if not is_staff(user):
         if set(changes) != {"status"} or changes["status"] != TicketStatus.CLOSED:
@@ -184,6 +191,7 @@ def update_ticket(
             actor=user,
             details=diff(before, snapshot(ticket, "status")),
         )
+        notify_status_change(db, ticket, user, previous_status)
         db.commit()
         return ticket
 
@@ -198,9 +206,10 @@ def update_ticket(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Tickets can only be assigned to active staff",
                 )
-        ticket.assignee_id = assignee_id
-        if assignee_id is not None:
+        if assignee_id is not None and assignee_id != ticket.assignee_id:
             add_watcher(db, ticket, assignee)
+            notify_assigned(db, ticket, assignee, user)
+        ticket.assignee_id = assignee_id
     if changes.get("subject") is not None:
         ticket.subject = changes["subject"].strip()
     if changes.get("priority") is not None:
@@ -210,6 +219,7 @@ def update_ticket(
     if delta:
         touch(ticket)
         record(db, "ticket.updated", ticket, actor=user, details=delta)
+        notify_status_change(db, ticket, user, previous_status)
     db.commit()
     db.refresh(ticket)
     return ticket

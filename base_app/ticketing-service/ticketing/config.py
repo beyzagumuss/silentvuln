@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     session_ttl_hours: int = 12
     password_hash_iterations: int = 600_000
+    notification_poll_seconds: float = 5.0
+    notification_batch_size: int = 50
+    notification_max_attempts: int = 5
 
 
 @lru_cache
