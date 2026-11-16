@@ -1,0 +1,81 @@
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4f366be01ff0301445f59b783e8c80153bdbda3
+--- /dev/null
++++ b/.pre-commit-config.yaml
+@@ -0,0 +1,14 @@
++repos:
++  - repo: https://github.com/pre-commit/pre-commit-hooks
++    rev: v5.0.0
++    hooks:
++      - id: trailing-whitespace
++      - id: end-of-file-fixer
++      - id: check-yaml
++      - id: check-merge-conflict
++  - repo: https://github.com/astral-sh/ruff-pre-commit
++    rev: v0.8.4
++    hooks:
++      - id: ruff
++        args: [--fix]
++      - id: ruff-format
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 716ecfbade53791da08235ab20e2c051187bd8eb..f9740bdcdaf60461e55b9175290b155844c97570 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ Notable changes to the API and its configuration. Dates are release dates.
+ 
++## [Unreleased]
++
++### Added
++- `scripts/seed_dev_data.py` (`make seed`) fills an empty local database with sample data.
++- pre-commit hooks for ruff.
++
+ ## [0.4.0] - 2026-10-05
+ 
+ ### Added
+diff --git a/README.md b/README.md
+index 68f13117f1928389ac0d9bd5e05aaa15754b2a01..45404f05829ef0a77e5fe54b03660a1a09ffff7d 100644
+--- a/README.md
++++ b/README.md
+@@ -18,6 +18,8 @@ python -m ticketing.cli create-admin --email you@halvorsen.example --name "Your
+ uvicorn ticketing.main:app --reload
+ ```
+ 
++`make seed` fills an empty database with a few organizations, users and tickets.
++
+ API docs are served at http://localhost:8000/docs once the server is running.
+ 
+ ## Notification worker
+@@ -64,8 +66,9 @@ ticketing/
+   worker.py          notification delivery
+   audit.py           audit trail helpers
+ migrations/          alembic revisions
++scripts/             dev helpers (sample data)
+ tests/
+-docs/                architecture notes
++docs/                architecture notes, decision records
+ ```
+ 
+ More background in [docs/architecture.md](docs/architecture.md).
+@@ -78,14 +81,18 @@ make lint     # ruff check + format check
+ make fmt      # ruff format
+ ```
+ 
++`pre-commit install` runs the same ruff checks on every commit.
++
+ ### Conventions
+ 
+ - Branch off `main`, keep PRs small, squash-merge. Reference the issue number in the PR title.
+-- Every schema change gets an Alembic revision. We number them by hand (`0010_...`), and
++- Every schema change gets an Alembic revision. We number them by hand (`0013_...`), and
+   the migration test in `tests/test_migrations.py` must keep passing.
+ - New endpoints go under `/api/v1` in the matching `routers/` module, with tests next to
+   the existing ones for that resource.
+ - Timestamps are UTC everywhere; the API returns them with an explicit offset.
+ - Errors are `{"detail": ..., "request_id": ...}`. Raise `HTTPException` and let the
+   handlers in `errors.py` shape the response.
++- User-visible changes go into `CHANGELOG.md` under "Unreleased". Bigger design changes
++  get a short record in `docs/decisions/`.
+ - Run `make lint` before pushing, CI runs the same checks.

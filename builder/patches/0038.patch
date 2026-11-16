@@ -1,0 +1,325 @@
+diff --git a/.env.example b/.env.example
+index 695002a97d292bb7f0c8b0dbfeab135216884fa6..eb7a055947e0b1d5f9521103ebe2e5c8b0e7ec07 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,5 +1,8 @@
+ TICKETING_DATABASE_URL=sqlite:///./ticketing.db
+ TICKETING_LOG_LEVEL=INFO
++TICKETING_LOG_FORMAT=json
+ TICKETING_SESSION_TTL_HOURS=12
+ TICKETING_PASSWORD_HASH_ITERATIONS=600000
+ TICKETING_NOTIFICATION_POLL_SECONDS=5
++TICKETING_LOGIN_RATE_LIMIT=10
++TICKETING_LOGIN_RATE_WINDOW_SECONDS=300
+diff --git a/tests/conftest.py b/tests/conftest.py
+index cadc9c84a2052091b9e8b14cbdf3011a7a4a6f27..87d8c996d07010149629a37f89410b4083b02b4e 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -16,6 +16,7 @@ def settings(tmp_path):
+     return Settings(
+         database_url=f"sqlite:///{tmp_path / 'test.db'}",
+         password_hash_iterations=TEST_ITERATIONS,
++        login_rate_limit=1_000,
+         log_format="text",
+     )
+ 
+diff --git a/tests/test_api_infra.py b/tests/test_api_infra.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..897077c8899ec6eab577bc035dbbdd9f88399325
+--- /dev/null
++++ b/tests/test_api_infra.py
+@@ -0,0 +1,167 @@
++import json
++import logging
++
++from sqlalchemy import select
++
++from tests.conftest import DEFAULT_PASSWORD
++from ticketing.models import AuditEvent
++from ticketing.observability import JsonFormatter, request_id_var
++from ticketing.ratelimit import RateLimiter
++
++
++class FakeClock:
++    def __init__(self):
++        self.now = 1_000.0
++
++    def __call__(self):
++        return self.now
++
++
++def test_every_response_has_a_request_id(client):
++    first = client.get("/health").headers["X-Request-ID"]
++    second = client.get("/health").headers["X-Request-ID"]
++
++    assert len(first) == 32 and first != second
++
++
++def test_valid_incoming_request_id_is_kept(client):
++    resp = client.get("/health", headers={"X-Request-ID": "lb-7f3a.12_9"})
++
++    assert resp.headers["X-Request-ID"] == "lb-7f3a.12_9"
++
++
++def test_malformed_request_id_is_replaced(client):
++    for bad in ("has spaces", "x" * 65, 'inj"ect', "a;b"):
++        resp = client.get("/health", headers={"X-Request-ID": bad})
++        assert resp.headers["X-Request-ID"] != bad
++
++
++def test_errors_carry_request_id(client, desk, login):
++    not_found = client.get(
++        "/api/v1/tickets/999", headers={**login(desk["agent"]), "X-Request-ID": "req-404"}
++    )
++    invalid = client.get("/api/v1/tickets?limit=0", headers=login(desk["agent"]))
++
++    assert not_found.json() == {"detail": "Ticket not found", "request_id": "req-404"}
++    assert invalid.status_code == 422
++    assert invalid.json()["request_id"] == invalid.headers["X-Request-ID"]
++    assert isinstance(invalid.json()["detail"], list)
++
++
++def test_validation_errors_do_not_echo_input(client, desk, login):
++    resp = client.post(
++        "/api/v1/auth/password",
++        headers=login(desk["agent"]),
++        json={"current_password": DEFAULT_PASSWORD, "new_password": "shortpw1"},
++    )
++
++    assert resp.status_code == 422
++    assert "shortpw1" not in resp.text
++    assert DEFAULT_PASSWORD not in resp.text
++
++
++def test_unhandled_errors_return_generic_500(app, desk, login):
++    from fastapi.testclient import TestClient
++
++    @app.get("/api/v1/boom")
++    def boom():
++        raise RuntimeError("database password is swordfish")
++
++    with TestClient(app, raise_server_exceptions=False) as c:
++        resp = c.get("/api/v1/boom", headers={"X-Request-ID": "req-500"})
++
++    assert resp.status_code == 500
++    assert resp.json() == {"detail": "Internal server error", "request_id": "req-500"}
++    assert "swordfish" not in resp.text
++
++
++def test_audit_events_record_request_id(client, desk, login, db):
++    client.post(
++        "/api/v1/tags",
++        headers={**login(desk["admin"]), "X-Request-ID": "req-audit-1"},
++        json={"name": "billing"},
++    )
++
++    event = db.scalars(select(AuditEvent).where(AuditEvent.action == "tag.created")).one()
++    assert event.request_id == "req-audit-1"
++
++
++def test_api_responses_are_not_cached(client, desk, login):
++    resp = client.get("/api/v1/auth/me", headers=login(desk["agent"]))
++
++    assert resp.headers["Cache-Control"] == "no-store"
++    assert resp.headers["X-Content-Type-Options"] == "nosniff"
++
++
++def test_access_log_has_request_fields(client, desk, login, caplog):
++    headers = {**login(desk["agent"]), "X-Request-ID": "req-log"}
++    with caplog.at_level(logging.INFO, logger="ticketing.access"):
++        client.get("/api/v1/auth/me?token=should-not-be-logged", headers=headers)
++
++    (record,) = [r for r in caplog.records if getattr(r, "path", None) == "/api/v1/auth/me"]
++    assert record.status == 200
++    assert record.user_id == desk["agent"].id
++    assert record.method == "GET"
++    assert "should-not-be-logged" not in json.dumps(record.__dict__, default=str)
++
++
++def test_json_formatter_includes_request_id_and_extras():
++    token = request_id_var.set("req-fmt")
++    try:
++        record = logging.LogRecord(
++            "ticketing.test", logging.INFO, __file__, 1, "hello %s", ("x",), None
++        )
++        record.status = 201
++        line = json.loads(JsonFormatter().format(record))
++    finally:
++        request_id_var.reset(token)
++
++    assert line["message"] == "hello x"
++    assert line["request_id"] == "req-fmt"
++    assert line["status"] == 201
++    assert line["level"] == "INFO"
++
++
++def test_rate_limiter_window():
++    clock = FakeClock()
++    limiter = RateLimiter(limit=2, window_seconds=60, clock=clock)
++
++    assert limiter.hit("k") is None
++    assert limiter.hit("k") is None
++    assert limiter.hit("k") == 60
++    assert limiter.hit("other") is None
++    clock.now += 30
++    assert limiter.hit("k") == 30
++    clock.now += 31
++    assert limiter.hit("k") is None
++
++
++def test_login_is_rate_limited_per_email(app, client, make_user):
++    user = make_user(email="limited@example.com")
++    app.state.login_limiter = RateLimiter(limit=3, window_seconds=300)
++    bad = {"email": user.email, "password": "wrong password!"}
++
++    codes = [client.post("/api/v1/auth/login", json=bad).status_code for _ in range(3)]
++    blocked = client.post(
++        "/api/v1/auth/login", json={"email": user.email, "password": DEFAULT_PASSWORD}
++    )
++    other = client.post(
++        "/api/v1/auth/login", json={"email": "someone@example.com", "password": "x" * 12}
++    )
++
++    assert codes == [401, 401, 401]
++    assert blocked.status_code == 429
++    assert int(blocked.headers["Retry-After"]) > 0
++    assert other.status_code == 401
++
++
++def test_rate_limit_key_ignores_email_case(app, client, make_user):
++    make_user(email="case@example.com")
++    app.state.login_limiter = RateLimiter(limit=1, window_seconds=300)
++
++    client.post("/api/v1/auth/login", json={"email": "case@example.com", "password": "x" * 12})
++    resp = client.post(
++        "/api/v1/auth/login", json={"email": "CASE@Example.com", "password": "x" * 12}
++    )
++
++    assert resp.status_code == 429
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+index 7106b60c3abe8f02322124bb52d43006fddf2d09..9bd8fe22df305526a1b72701181a211e8119aa52 100644
+--- a/tests/test_auth.py
++++ b/tests/test_auth.py
+@@ -50,7 +50,7 @@ def test_wrong_password_and_unknown_user_look_the_same(client, make_user):
+     )
+ 
+     assert wrong.status_code == unknown.status_code == 401
+-    assert wrong.json() == unknown.json()
++    assert wrong.json()["detail"] == unknown.json()["detail"]
+ 
+ 
+ def test_inactive_user_cannot_login(client, make_user):
+diff --git a/ticketing/config.py b/ticketing/config.py
+index 5d37944f3af80c7879f797fb9c68572fa62ee1a1..afc7559c3951e5476af45e0e1734a203202054ec 100644
+--- a/ticketing/config.py
++++ b/ticketing/config.py
+@@ -14,8 +14,8 @@ class Settings(BaseSettings):
+     notification_poll_seconds: float = 5.0
+     notification_batch_size: int = 50
+     notification_max_attempts: int = 5
+-    rate_limit: int = 120
+-    rate_window_seconds: int = 60
++    login_rate_limit: int = 10
++    login_rate_window_seconds: int = 300
+ 
+ 
+ @lru_cache
+diff --git a/ticketing/errors.py b/ticketing/errors.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3e36673d39d88bc65ced8221e0b8890d24277e2
+--- /dev/null
++++ b/ticketing/errors.py
+@@ -0,0 +1,41 @@
++import logging
++
++from fastapi import FastAPI, Request, status
++from fastapi.encoders import jsonable_encoder
++from fastapi.exceptions import RequestValidationError
++from fastapi.responses import JSONResponse
++from starlette.exceptions import HTTPException as StarletteHTTPException
++
++logger = logging.getLogger("ticketing.errors")
++
++
++def _request_id(request: Request) -> str | None:
++    return getattr(request.state, "request_id", None)
++
++
++def install_error_handlers(app: FastAPI) -> None:
++    @app.exception_handler(StarletteHTTPException)
++    async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
++        return JSONResponse(
++            status_code=exc.status_code,
++            content={"detail": exc.detail, "request_id": _request_id(request)},
++            headers=getattr(exc, "headers", None),
++        )
++
++    @app.exception_handler(RequestValidationError)
++    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
++        return JSONResponse(
++            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
++            content={
++                "detail": jsonable_encoder(exc.errors(), exclude={"input", "ctx"}),
++                "request_id": _request_id(request),
++            },
++        )
++
++    @app.exception_handler(Exception)
++    async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
++        logger.exception("unhandled error on %s %s", request.method, request.url.path)
++        return JSONResponse(
++            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
++            content={"detail": "Internal server error", "request_id": _request_id(request)},
++        )
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 416da3f7f06c55f646874dd5a4f3b239c83995b6..3d09586d21b3b0491c9536b4287429986d926c0f 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
++from ticketing.errors import install_error_handlers
+ from ticketing.observability import configure_logging, install_request_context
++from ticketing.ratelimit import RateLimiter
+ from ticketing.routers import (
+     audit,
+     auth,
+@@ -28,6 +30,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     app.state.settings = settings
+     app.state.engine = engine
+     app.state.session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
++    app.state.login_limiter = RateLimiter(
++        settings.login_rate_limit, settings.login_rate_window_seconds
++    )
++    install_error_handlers(app)
+     install_request_context(app)
+ 
+     api = APIRouter(prefix="/api/v1")
+diff --git a/ticketing/routers/auth.py b/ticketing/routers/auth.py
+index 0fa94b4a600263370534b0783f872574f30bd15a..3806e771b79d56ccd23f674df6935204a802bba6 100644
+--- a/ticketing/routers/auth.py
++++ b/ticketing/routers/auth.py
+@@ -28,9 +28,22 @@ def _dummy_hash(iterations: int) -> str:
+     return _DUMMY_HASH[iterations]
+ 
+ 
++def _check_login_rate(request: Request, email: str) -> None:
++    limiter = request.app.state.login_limiter
++    client = request.client.host if request.client else "unknown"
++    retry_after = limiter.hit(f"{client}|{email}")
++    if retry_after is not None:
++        raise HTTPException(
++            status.HTTP_429_TOO_MANY_REQUESTS,
++            detail="Too many login attempts, try again later",
++            headers={"Retry-After": str(retry_after)},
++        )
++
++
+ @router.post("/login", response_model=TokenResponse)
+ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+     settings = request.app.state.settings
++    _check_login_rate(request, payload.email)
+     user = db.scalar(select(User).where(User.email == payload.email))
+ 
+     if user is None:

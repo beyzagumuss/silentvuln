@@ -1,0 +1,57 @@
+diff --git a/ticketing/config.py b/ticketing/config.py
+index 0f9e19957f92d8436943fa1b92ffe14596002043..5d37944f3af80c7879f797fb9c68572fa62ee1a1 100644
+--- a/ticketing/config.py
++++ b/ticketing/config.py
+@@ -14,6 +14,8 @@ class Settings(BaseSettings):
+     notification_poll_seconds: float = 5.0
+     notification_batch_size: int = 50
+     notification_max_attempts: int = 5
++    rate_limit: int = 120
++    rate_window_seconds: int = 60
+ 
+ 
+ @lru_cache
+diff --git a/ticketing/ratelimit.py b/ticketing/ratelimit.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c615ff1cb54ef0cdc61ee5e159f8a852aff2af46
+--- /dev/null
++++ b/ticketing/ratelimit.py
+@@ -0,0 +1,38 @@
++import math
++import threading
++import time
++from collections import deque
++from collections.abc import Callable
++
++
++class RateLimiter:
++    def __init__(
++        self, limit: int, window_seconds: float, clock: Callable[[], float] = time.monotonic
++    ) -> None:
++        self.limit = limit
++        self.window = window_seconds
++        self._clock = clock
++        self._hits: dict[str, deque[float]] = {}
++        self._lock = threading.Lock()
++
++    def hit(self, key: str) -> float | None:
++        now = self._clock()
++        with self._lock:
++            hits = self._hits.setdefault(key, deque())
++            while hits and hits[0] <= now - self.window:
++                hits.popleft()
++            if len(hits) >= self.limit:
++                return max(1, math.ceil(hits[0] + self.window - now))
++            hits.append(now)
++            if len(self._hits) > 10_000:
++                self._prune(now)
++            return None
++
++    def reset(self, key: str) -> None:
++        with self._lock:
++            self._hits.pop(key, None)
++
++    def _prune(self, now: float) -> None:
++        stale = [k for k, v in self._hits.items() if not v or v[-1] <= now - self.window]
++        for key in stale:
++            del self._hits[key]

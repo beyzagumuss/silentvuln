@@ -1,0 +1,221 @@
+diff --git a/migrations/versions/0012_audit_request_id.py b/migrations/versions/0012_audit_request_id.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6bf17e0b0fcb0d239242c31df409528f8eb6781
+--- /dev/null
++++ b/migrations/versions/0012_audit_request_id.py
+@@ -0,0 +1,25 @@
++"""request id on audit events
++
++Revision ID: 0012
++Revises: 0011
++Create Date: 2026-09-08
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0012"
++down_revision = "0011"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    with op.batch_alter_table("audit_events") as batch:
++        batch.add_column(sa.Column("request_id", sa.String(64)))
++
++
++def downgrade() -> None:
++    with op.batch_alter_table("audit_events") as batch:
++        batch.drop_column("request_id")
+diff --git a/tests/conftest.py b/tests/conftest.py
+index b04714a881fd2ce3e6bad378204ae687397e2018..cadc9c84a2052091b9e8b14cbdf3011a7a4a6f27 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -16,6 +16,7 @@ def settings(tmp_path):
+     return Settings(
+         database_url=f"sqlite:///{tmp_path / 'test.db'}",
+         password_hash_iterations=TEST_ITERATIONS,
++        log_format="text",
+     )
+ 
+ 
+diff --git a/ticketing/audit.py b/ticketing/audit.py
+index 329a2f0df6a2b6d2c75c5d46830d57f87e63f821..5319fb5ad9d26e84855c122852515276229b8684 100644
+--- a/ticketing/audit.py
++++ b/ticketing/audit.py
+@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
+ 
+ from ticketing.db import Base
+ from ticketing.models import AuditEvent, Comment, Organization, User
++from ticketing.observability import current_request_id
+ 
+ 
+ def _jsonable(value: Any) -> Any:
+@@ -58,6 +59,7 @@ def record(
+         actor_id=actor.id if actor else None,
+         organization_id=_organization_of(entity),
+         details=details or None,
++        request_id=current_request_id(),
+     )
+     db.add(event)
+     return event
+diff --git a/ticketing/config.py b/ticketing/config.py
+index af4f20e397624428e75ea66c1a3d126816ef3d29..0f9e19957f92d8436943fa1b92ffe14596002043 100644
+--- a/ticketing/config.py
++++ b/ticketing/config.py
+@@ -8,6 +8,7 @@ class Settings(BaseSettings):
+ 
+     database_url: str = "sqlite:///./ticketing.db"
+     log_level: str = "INFO"
++    log_format: str = "json"
+     session_ttl_hours: int = 12
+     password_hash_iterations: int = 600_000
+     notification_poll_seconds: float = 5.0
+diff --git a/ticketing/main.py b/ticketing/main.py
+index a4e02d6f15b1006c8bc9b6305342fed74e814c5b..416da3f7f06c55f646874dd5a4f3b239c83995b6 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
++from ticketing.observability import configure_logging, install_request_context
+ from ticketing.routers import (
+     audit,
+     auth,
+@@ -20,12 +21,14 @@ from ticketing.routers import (
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+     settings = settings or get_settings()
++    configure_logging(settings.log_level, settings.log_format)
+     engine = make_engine(settings.database_url)
+ 
+     app = FastAPI(title="Ticketing Service", version=__version__)
+     app.state.settings = settings
+     app.state.engine = engine
+     app.state.session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
++    install_request_context(app)
+ 
+     api = APIRouter(prefix="/api/v1")
+     api.include_router(auth.router)
+diff --git a/ticketing/models.py b/ticketing/models.py
+index ea004d5d47e274a8ad3372f1e66634aff4a88de5..f96bdf115384a323c757a7fc1c98c66dfd3de544 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -182,6 +182,7 @@ class AuditEvent(Base):
+     actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+     organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id"))
+     details: Mapped[dict | None] = mapped_column(JSON)
++    request_id: Mapped[str | None] = mapped_column(String(64))
+     created_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, index=True
+     )
+diff --git a/ticketing/observability.py b/ticketing/observability.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b5ecb91438e85e46733c694ac36840c552d090d
+--- /dev/null
++++ b/ticketing/observability.py
+@@ -0,0 +1,89 @@
++import json
++import logging
++import re
++import time
++import uuid
++from contextvars import ContextVar
++
++from fastapi import FastAPI, Request
++
++REQUEST_ID_HEADER = "X-Request-ID"
++_VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
++
++request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
++
++access_logger = logging.getLogger("ticketing.access")
++
++_STANDARD_ATTRS = set(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {"message"}
++
++
++def current_request_id() -> str | None:
++    return request_id_var.get()
++
++
++def _incoming_request_id(request: Request) -> str:
++    candidate = request.headers.get(REQUEST_ID_HEADER, "")
++    if _VALID_REQUEST_ID.match(candidate):
++        return candidate
++    return uuid.uuid4().hex
++
++
++class JsonFormatter(logging.Formatter):
++    def format(self, record: logging.LogRecord) -> str:
++        payload = {
++            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
++            "level": record.levelname,
++            "logger": record.name,
++            "message": record.getMessage(),
++            "request_id": getattr(record, "request_id", None) or current_request_id(),
++        }
++        for key, value in record.__dict__.items():
++            if key not in _STANDARD_ATTRS and key not in payload:
++                payload[key] = value
++        if record.exc_info:
++            payload["exc_info"] = self.formatException(record.exc_info)
++        return json.dumps(payload, default=str)
++
++
++def configure_logging(level: str, fmt: str) -> None:
++    root = logging.getLogger()
++    for handler in [h for h in root.handlers if getattr(h, "_ticketing", False)]:
++        root.removeHandler(handler)
++    handler = logging.StreamHandler()
++    handler._ticketing = True
++    if fmt == "json":
++        handler.setFormatter(JsonFormatter())
++    else:
++        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
++    root.addHandler(handler)
++    root.setLevel(level.upper())
++
++
++def install_request_context(app: FastAPI) -> None:
++    @app.middleware("http")
++    async def request_context(request: Request, call_next):
++        request_id = _incoming_request_id(request)
++        request.state.request_id = request_id
++        token = request_id_var.set(request_id)
++        started = time.perf_counter()
++        status_code = 500
++        try:
++            response = await call_next(request)
++            status_code = response.status_code
++        finally:
++            access_logger.info(
++                "request",
++                extra={
++                    "method": request.method,
++                    "path": request.url.path,
++                    "status": status_code,
++                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
++                    "user_id": getattr(request.state, "user_id", None),
++                },
++            )
++            request_id_var.reset(token)
++        response.headers[REQUEST_ID_HEADER] = request_id
++        response.headers.setdefault("X-Content-Type-Options", "nosniff")
++        if request.url.path.startswith("/api/"):
++            response.headers.setdefault("Cache-Control", "no-store")
++        return response
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index 88c36145c998c5068f3ee722275e1ef7fcb5aba5..54897490482c2e28921e73928bdc59cde0d3a2f1 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -176,6 +176,7 @@ class AuditEventOut(BaseModel):
+     actor_id: int | None
+     organization_id: int | None
+     details: dict[str, Any] | None
++    request_id: str | None
+     created_at: datetime
+ 
+ 

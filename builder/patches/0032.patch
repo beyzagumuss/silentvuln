@@ -1,0 +1,46 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dc25692c77565a1efc1cbc6d1d2da244c4791a88..f2cfef1dfbaec48f2bb80f3c03a1054dd17dd364 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,22 @@
+ 
+ Notable changes to the API and its configuration. Dates are release dates.
+ 
++## [0.3.0] - 2026-09-01
++
++### Added
++- Macros: canned replies that can also set status, priority and tags
++  (`/macros`, `POST /tickets/{id}/macros/{macro_id}`). Placeholders like
++  `{{ requester.name }}` are filled in when applied.
++- Ticket watchers (`/tickets/{id}/watchers`, `?watching=true`). Requesters, assignees and
++  staff who reply are added automatically.
++- Notifications for new tickets, replies, assignment and status changes, delivered by
++  `python -m ticketing.worker` with retries. `GET /notifications` lists your own.
++- SLA due dates and first-response/resolution timestamps on tickets, `?overdue=true`.
++
++### Changed
++- **Breaking:** the `new` status is gone; tickets start as `open`.
++- SLA policy changes only affect tickets created afterwards.
++
+ ## [0.2.0] - 2026-08-03
+ 
+ ### Added
+diff --git a/pyproject.toml b/pyproject.toml
+index 93fab8d00a9c90c3c539cec8f0fbfd35dfed81b0..4a4c72cddf511cb9c36db1b06015555eec8eb985 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "ticketing-service"
+-version = "0.2.0"
++version = "0.3.0"
+ description = "Internal support ticketing API"
+ requires-python = ">=3.11"
+ 
+diff --git a/ticketing/__init__.py b/ticketing/__init__.py
+index d3ec452c319b475c6661b100f2dd22ca031ed911..493f7415d73d5d2a0875222a1c7296000935cccc 100644
+--- a/ticketing/__init__.py
++++ b/ticketing/__init__.py
+@@ -1 +1 @@
+-__version__ = "0.2.0"
++__version__ = "0.3.0"

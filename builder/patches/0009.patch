@@ -1,0 +1,33 @@
+diff --git a/tests/test_tags.py b/tests/test_tags.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f73085dad555ea1c4d8b068cbf6045e620301769
+--- /dev/null
++++ b/tests/test_tags.py
+@@ -0,0 +1,27 @@
++def test_agent_sets_tags_and_filters_by_tag(client, desk, login, make_ticket):
++    tagged = make_ticket(desk["customer"])
++    make_ticket(desk["customer"])
++    headers = login(desk["agent"])
++
++    resp = client.put(
++        f"/api/v1/tickets/{tagged.id}/tags",
++        headers=headers,
++        json={"names": [" vpn ", "billing"]},
++    )
++
++    assert resp.status_code == 200
++    assert resp.json()["tags"] == ["vpn", "billing"]
++    items = client.get("/api/v1/tickets?tag=vpn", headers=headers).json()
++    assert [t["id"] for t in items] == [tagged.id]
++
++
++def test_customers_cannot_tag(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = client.put(
++        f"/api/v1/tickets/{ticket.id}/tags",
++        headers=login(desk["customer"]),
++        json={"names": ["vpn"]},
++    )
++
++    assert resp.status_code == 403

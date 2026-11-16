@@ -1,0 +1,181 @@
+diff --git a/docs/decisions/0002-paginated-list-responses.md b/docs/decisions/0002-paginated-list-responses.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..627ad53149beffcea42ac3907e9d26e84cb69659
+--- /dev/null
++++ b/docs/decisions/0002-paginated-list-responses.md
+@@ -0,0 +1,28 @@
++# 0002. Paginated list responses
++
++- Status: Accepted
++- Date: 2026-07-14
++- Author: Elif Arslan
++
++## Context
++
++`GET /api/v1/tickets` returned a bare JSON array of every ticket the caller could see. The
++frontend needs a total for the pager, and the bigger customer organizations already have a
++few thousand tickets. A bare array leaves no room to add fields without breaking clients.
++
++## Decision
++
++List endpoints return an object:
++
++```json
++{"items": [...], "total": 123, "limit": 25, "offset": 0}
++```
++
++`limit` defaults to 25 and is capped at 100. `offset` is a plain row offset; we can move to
++cursors later without changing the envelope.
++
++## Consequences
++
++Breaking change for `GET /tickets`, shipped in 0.2.0 together with the frontend change.
++The email bridge only reads single tickets and is not affected. New list endpoints use the
++same envelope (the audit log already does).
+diff --git a/docs/decisions/README.md b/docs/decisions/README.md
+index 661f5b91fcfec1bde57de1e54231d0958f87c27e..1f398d8fd56a1982984cd161597d6edb18b1b759 100644
+--- a/docs/decisions/README.md
++++ b/docs/decisions/README.md
+@@ -7,3 +7,4 @@ their status updated.
+ | # | Title | Status |
+ |---|---|---|
+ | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
++| [0002](0002-paginated-list-responses.md) | Paginated list responses | Accepted |
+diff --git a/tests/test_tags.py b/tests/test_tags.py
+index f73085dad555ea1c4d8b068cbf6045e620301769..4ada77b39c7f4baa587f9ff019cbee02f6641552 100644
+--- a/tests/test_tags.py
++++ b/tests/test_tags.py
+@@ -11,8 +11,8 @@ def test_agent_sets_tags_and_filters_by_tag(client, desk, login, make_ticket):
+ 
+     assert resp.status_code == 200
+     assert resp.json()["tags"] == ["vpn", "billing"]
+-    items = client.get("/api/v1/tickets?tag=vpn", headers=headers).json()
+-    assert [t["id"] for t in items] == [tagged.id]
++    page = client.get("/api/v1/tickets?tag=vpn", headers=headers).json()
++    assert [t["id"] for t in page["items"]] == [tagged.id]
+ 
+ 
+ def test_customers_cannot_tag(client, desk, login, make_ticket):
+diff --git a/tests/test_tickets.py b/tests/test_tickets.py
+index f4d84d3383dc7287aaa01f74e0eab721107927bb..57747d5a33eeb7b2beb1d5c6e3bb263de4432ca5 100644
+--- a/tests/test_tickets.py
++++ b/tests/test_tickets.py
+@@ -94,9 +94,9 @@ def test_list_is_scoped_and_newest_first(client, desk, login, make_ticket):
+     customer_view = client.get("/api/v1/tickets", headers=login(desk["customer"])).json()
+     agent_view = client.get("/api/v1/tickets", headers=login(desk["agent"])).json()
+ 
+-    assert [t["id"] for t in customer_view] == [second.id, first.id]
+-    assert len(customer_view) == 2
+-    assert len(agent_view) == 3
++    assert [t["id"] for t in customer_view["items"]] == [second.id, first.id]
++    assert customer_view["total"] == 2
++    assert agent_view["total"] == 3
+ 
+ 
+ def test_customer_cannot_widen_list_with_org_filter(client, desk, login, make_ticket):
+@@ -106,7 +106,7 @@ def test_customer_cannot_widen_list_with_org_filter(client, desk, login, make_ti
+         f"/api/v1/tickets?organization_id={desk['other_org'].id}", headers=login(desk["customer"])
+     )
+ 
+-    assert resp.json() == []
++    assert resp.json()["total"] == 0
+ 
+ 
+ def test_list_filters(client, desk, login, make_ticket):
+@@ -116,7 +116,7 @@ def test_list_filters(client, desk, login, make_ticket):
+     headers = login(desk["agent"])
+ 
+     def total(query):
+-        return len(client.get(f"/api/v1/tickets?{query}", headers=headers).json())
++        return client.get(f"/api/v1/tickets?{query}", headers=headers).json()["total"]
+ 
+     assert total("priority=urgent") == 1
+     assert total("status=pending") == 1
+@@ -125,6 +125,18 @@ def test_list_filters(client, desk, login, make_ticket):
+     assert client.get("/api/v1/tickets?status=bogus", headers=headers).status_code == 422
+ 
+ 
++def test_list_pagination(client, desk, login, make_ticket):
++    for i in range(5):
++        make_ticket(desk["customer"], subject=f"t{i}")
++    headers = login(desk["agent"])
++
++    page = client.get("/api/v1/tickets?limit=2&offset=2", headers=headers).json()
++
++    assert page["total"] == 5
++    assert [t["subject"] for t in page["items"]] == ["t2", "t1"]
++    assert client.get("/api/v1/tickets?limit=500", headers=headers).status_code == 422
++
++
+ def test_agent_assigns_and_updates(client, desk, login, make_ticket):
+     ticket = make_ticket(desk["customer"])
+     headers = login(desk["agent"])
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index 96922cc390c9c5b8237c363a65b52af8d1ccd654..e212039e3a011c6d810cbf85e1c6f5b9adf7b47c 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -1,7 +1,7 @@
+ from datetime import datetime, timezone
+ 
+ from fastapi import APIRouter, Depends, HTTPException, Query, status
+-from sqlalchemy import select
++from sqlalchemy import func, select
+ from sqlalchemy.orm import Session
+ 
+ from ticketing.audit import diff, record, snapshot
+@@ -24,6 +24,7 @@ from ticketing.schemas import (
+     CommentOut,
+     TicketCreate,
+     TicketOut,
++    TicketPage,
+     TicketTagsUpdate,
+     TicketUpdate,
+ )
+@@ -90,13 +91,15 @@ def create_ticket(
+     return ticket
+ 
+ 
+-@router.get("", response_model=list[TicketOut])
++@router.get("", response_model=TicketPage)
+ def list_tickets(
+     status_: TicketStatus | None = Query(default=None, alias="status"),
+     priority: TicketPriority | None = None,
+     assignee_id: int | None = None,
+     organization_id: int | None = None,
+     tag: str | None = None,
++    limit: int = Query(default=25, ge=1, le=100),
++    offset: int = Query(default=0, ge=0),
+     user: User = Depends(get_current_user),
+     db: Session = Depends(get_db),
+ ):
+@@ -114,7 +117,11 @@ def list_tickets(
+     if tag is not None:
+         stmt = stmt.where(Ticket.tags.like(f"%{tag}%"))
+ 
+-    return db.scalars(stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc())).all()
++    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
++    items = db.scalars(
++        stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc()).limit(limit).offset(offset)
++    ).all()
++    return TicketPage(items=items, total=total, limit=limit, offset=offset)
+ 
+ 
+ @router.get("/{ticket_id}", response_model=TicketOut)
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index e00d273f6f4faf08d9e2993388c9b7758c90a5e6..263b70fe6de81bffb4b412b6fc3dff86833a92d7 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -122,6 +122,13 @@ class TicketOut(BaseModel):
+         return [getattr(tag, "name", tag) for tag in value]
+ 
+ 
++class TicketPage(BaseModel):
++    items: list[TicketOut]
++    total: int
++    limit: int
++    offset: int
++
++
+ class TicketTagsUpdate(BaseModel):
+     names: list[str] = Field(max_length=20)
+ 

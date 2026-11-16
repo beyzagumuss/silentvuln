@@ -1,0 +1,13 @@
+diff --git a/ticketing/worker.py b/ticketing/worker.py
+index c54309e7756eb887ff9c72dedb3bf1fb5d5fef2a..8decdc64b3c483b81b7dca577d29e7b1c6b6a1c1 100644
+--- a/ticketing/worker.py
++++ b/ticketing/worker.py
+@@ -79,7 +79,7 @@ def process_due(
+         for notification_id in ids:
+             notification = db.get(Notification, notification_id)
+             _deliver(notification, sender, now, max_attempts)
+-        db.commit()
++            db.commit()
+     return len(ids)
+ 
+ 

@@ -1,0 +1,571 @@
+diff --git a/tests/conftest.py b/tests/conftest.py
+index b0084cd33d8c85585abbc16ddcb78ac10c885b0c..512f33358479a5e43db809dd2c61b0037c9b979c 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
+ 
+ from ticketing.config import Settings
+ from ticketing.main import create_app
+-from ticketing.models import Base, Organization, Role, User
++from ticketing.models import Base, Organization, Role, Ticket, User
+ from ticketing.security import hash_password
+ 
+ TEST_ITERATIONS = 1_000
+@@ -53,8 +53,9 @@ def make_org(db):
+ def make_user(db):
+     counter = iter(range(1, 10_000))
+ 
+-    def _make(role=Role.AGENT, organization=None, email=None, password=DEFAULT_PASSWORD,
+-              is_active=True):
++    def _make(
++        role=Role.AGENT, organization=None, email=None, password=DEFAULT_PASSWORD, is_active=True
++    ):
+         user = User(
+             email=email or f"{role.value}{next(counter)}@example.com",
+             display_name=f"{role.value.title()} User",
+@@ -73,10 +74,40 @@ def make_user(db):
+ @pytest.fixture
+ def login(client):
+     def _login(user, password=DEFAULT_PASSWORD):
+-        resp = client.post(
+-            "/api/v1/auth/login", json={"email": user.email, "password": password}
+-        )
++        resp = client.post("/api/v1/auth/login", json={"email": user.email, "password": password})
+         assert resp.status_code == 200, resp.text
+         return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+ 
+     return _login
++
++
++@pytest.fixture
++def make_ticket(db):
++    def _make(requester, subject="Printer on fire", **fields):
++        ticket = Ticket(
++            organization_id=requester.organization_id,
++            requester_id=requester.id,
++            subject=subject,
++            body=fields.pop("body", "It is literally on fire."),
++            **fields,
++        )
++        db.add(ticket)
++        db.commit()
++        return ticket
++
++    return _make
++
++
++@pytest.fixture
++def desk(make_org, make_user):
++    org = make_org("Northwind Traders")
++    other_org = make_org("Contoso")
++    return {
++        "org": org,
++        "other_org": other_org,
++        "customer": make_user(role=Role.CUSTOMER, organization=org),
++        "colleague": make_user(role=Role.CUSTOMER, organization=org),
++        "outsider": make_user(role=Role.CUSTOMER, organization=other_org),
++        "agent": make_user(role=Role.AGENT),
++        "admin": make_user(role=Role.ADMIN),
++    }
+diff --git a/tests/test_tickets.py b/tests/test_tickets.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fbbb95d059b74a9dd3eb28110b52dd0e5239545
+--- /dev/null
++++ b/tests/test_tickets.py
+@@ -0,0 +1,201 @@
++from ticketing.models import Role, TicketPriority, TicketStatus
++
++
++def test_customer_opens_ticket_for_own_org(client, desk, login):
++    headers = login(desk["customer"])
++
++    resp = client.post(
++        "/api/v1/tickets",
++        headers=headers,
++        json={"subject": "  Cannot export invoices ", "body": "Export button spins forever."},
++    )
++
++    assert resp.status_code == 201, resp.text
++    body = resp.json()
++    assert body["subject"] == "Cannot export invoices"
++    assert body["organization_id"] == desk["org"].id
++    assert body["requester_id"] == desk["customer"].id
++    assert body["status"] == "new" and body["priority"] == "normal"
++
++
++def test_customer_cannot_open_ticket_for_another_org(client, desk, login):
++    headers = login(desk["customer"])
++
++    resp = client.post(
++        "/api/v1/tickets",
++        headers=headers,
++        json={"subject": "x", "body": "y", "organization_id": desk["other_org"].id},
++    )
++
++    assert resp.status_code == 403
++
++
++def test_agent_opens_ticket_on_behalf_of_customer(client, desk, login):
++    headers = login(desk["agent"])
++
++    resp = client.post(
++        "/api/v1/tickets",
++        headers=headers,
++        json={
++            "subject": "Phoned in: VPN down",
++            "body": "Customer called the hotline.",
++            "priority": "high",
++            "organization_id": desk["org"].id,
++            "requester_id": desk["customer"].id,
++        },
++    )
++
++    assert resp.status_code == 201
++    assert resp.json()["requester_id"] == desk["customer"].id
++
++
++def test_agent_requester_must_belong_to_org(client, desk, login):
++    headers = login(desk["agent"])
++
++    missing = client.post("/api/v1/tickets", headers=headers, json={"subject": "x", "body": "y"})
++    mismatched = client.post(
++        "/api/v1/tickets",
++        headers=headers,
++        json={
++            "subject": "x",
++            "body": "y",
++            "organization_id": desk["org"].id,
++            "requester_id": desk["outsider"].id,
++        },
++    )
++
++    assert missing.status_code == 422
++    assert mismatched.status_code == 422
++
++
++def test_ticket_visibility_is_scoped_to_org(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    assert (
++        client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["colleague"])).status_code
++        == 200
++    )
++    assert (
++        client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).status_code == 200
++    )
++    assert (
++        client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["outsider"])).status_code
++        == 404
++    )
++    assert client.get("/api/v1/tickets/9999", headers=login(desk["agent"])).status_code == 404
++
++
++def test_list_is_scoped_and_newest_first(client, desk, login, make_ticket):
++    first = make_ticket(desk["customer"], subject="first")
++    second = make_ticket(desk["colleague"], subject="second")
++    make_ticket(desk["outsider"], subject="elsewhere")
++
++    customer_view = client.get("/api/v1/tickets", headers=login(desk["customer"])).json()
++    agent_view = client.get("/api/v1/tickets", headers=login(desk["agent"])).json()
++
++    assert [t["id"] for t in customer_view] == [second.id, first.id]
++    assert len(customer_view) == 2
++    assert len(agent_view) == 3
++
++
++def test_customer_cannot_widen_list_with_org_filter(client, desk, login, make_ticket):
++    make_ticket(desk["outsider"])
++
++    resp = client.get(
++        f"/api/v1/tickets?organization_id={desk['other_org'].id}", headers=login(desk["customer"])
++    )
++
++    assert resp.json() == []
++
++
++def test_list_filters(client, desk, login, make_ticket):
++    make_ticket(desk["customer"], priority=TicketPriority.URGENT)
++    make_ticket(desk["customer"], status=TicketStatus.PENDING, assignee_id=desk["agent"].id)
++    make_ticket(desk["outsider"])
++    headers = login(desk["agent"])
++
++    def total(query):
++        return len(client.get(f"/api/v1/tickets?{query}", headers=headers).json())
++
++    assert total("priority=urgent") == 1
++    assert total("status=pending") == 1
++    assert total(f"assignee_id={desk['agent'].id}") == 1
++    assert total(f"organization_id={desk['other_org'].id}") == 1
++    assert client.get("/api/v1/tickets?status=bogus", headers=headers).status_code == 422
++
++
++def test_agent_assigns_and_updates(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    headers = login(desk["agent"])
++
++    resp = client.patch(
++        f"/api/v1/tickets/{ticket.id}",
++        headers=headers,
++        json={"assignee_id": desk["agent"].id, "priority": "high", "status": "pending"},
++    )
++
++    assert resp.status_code == 200
++    assert resp.json()["assignee_id"] == desk["agent"].id
++    assert resp.json()["priority"] == "high"
++    assert resp.json()["status"] == "pending"
++
++    cleared = client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=headers, json={"assignee_id": None}
++    )
++    assert cleared.json()["assignee_id"] is None
++
++
++def test_cannot_assign_to_customer_or_inactive_staff(client, desk, login, make_ticket, make_user):
++    ticket = make_ticket(desk["customer"])
++    inactive = make_user(role=Role.AGENT, is_active=False)
++    headers = login(desk["agent"])
++
++    for assignee in (desk["customer"].id, inactive.id, 9999):
++        resp = client.patch(
++            f"/api/v1/tickets/{ticket.id}", headers=headers, json={"assignee_id": assignee}
++        )
++        assert resp.status_code == 422
++
++
++def test_closed_ticket_can_only_be_reopened(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"], status=TicketStatus.CLOSED)
++    headers = login(desk["agent"])
++
++    bad = client.patch(f"/api/v1/tickets/{ticket.id}", headers=headers, json={"status": "pending"})
++    good = client.patch(f"/api/v1/tickets/{ticket.id}", headers=headers, json={"status": "open"})
++
++    assert bad.status_code == 409
++    assert good.status_code == 200 and good.json()["status"] == "open"
++
++
++def test_customer_can_only_close(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    headers = login(desk["customer"])
++
++    assert (
++        client.patch(
++            f"/api/v1/tickets/{ticket.id}", headers=headers, json={"priority": "urgent"}
++        ).status_code
++        == 403
++    )
++    closed = client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=headers, json={"status": "closed"}
++    )
++    assert closed.status_code == 200 and closed.json()["status"] == "closed"
++    again = client.patch(f"/api/v1/tickets/{ticket.id}", headers=headers, json={"status": "closed"})
++    assert again.status_code == 409
++
++
++def test_outsider_cannot_update(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=login(desk["outsider"]), json={"status": "closed"}
++    )
++
++    assert resp.status_code == 404
++
++
++def test_tickets_require_authentication(client):
++    assert client.get("/api/v1/tickets").status_code == 401
++    assert client.post("/api/v1/tickets", json={"subject": "x", "body": "y"}).status_code == 401
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 6d7b2f1db57d2a121e16fdc68852aa56148a3782..1bc8e66eec40a2f59119741803b19ec7ec4ee893 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
+-from ticketing.routers import auth, organizations, users
++from ticketing.routers import auth, organizations, tickets, users
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -15,14 +15,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     app = FastAPI(title="Ticketing Service", version=__version__)
+     app.state.settings = settings
+     app.state.engine = engine
+-    app.state.session_factory = sessionmaker(
+-        bind=engine, autoflush=False, expire_on_commit=False
+-    )
++    app.state.session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+ 
+     api = APIRouter(prefix="/api/v1")
+     api.include_router(auth.router)
+     api.include_router(organizations.router)
+     api.include_router(users.router)
++    api.include_router(tickets.router)
+     app.include_router(api)
+ 
+     @app.get("/health")
+diff --git a/ticketing/permissions.py b/ticketing/permissions.py
+index 2f681120a8efe17bd2e8a8c76b412ca810e19276..ae32e694c40639ec526125034ccae61e0d45ab9d 100644
+--- a/ticketing/permissions.py
++++ b/ticketing/permissions.py
+@@ -1,6 +1,7 @@
+ from fastapi import HTTPException, status
++from sqlalchemy.orm import Session
+ 
+-from ticketing.models import Role, User
++from ticketing.models import Role, Ticket, User
+ 
+ 
+ def is_staff(user: User) -> bool:
+@@ -14,3 +15,10 @@ def can_access_organization(user: User, organization_id: int) -> bool:
+ def ensure_organization_access(user: User, organization_id: int) -> None:
+     if not can_access_organization(user, organization_id):
+         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
++
++
++def load_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
++    ticket = db.get(Ticket, ticket_id)
++    if ticket is None or not can_access_organization(user, ticket.organization_id):
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
++    return ticket
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5357b49a3b8203561ca1722efd2d0d03d6e1528e
+--- /dev/null
++++ b/ticketing/routers/tickets.py
+@@ -0,0 +1,167 @@
++from datetime import datetime, timezone
++
++from fastapi import APIRouter, Depends, HTTPException, Query, status
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from ticketing.auth import get_current_user, require_staff
++from ticketing.db import get_db
++from ticketing.models import (
++    Organization,
++    Role,
++    Ticket,
++    TicketPriority,
++    TicketStatus,
++    User,
++)
++from ticketing.permissions import is_staff, load_ticket
++from ticketing.schemas import (
++    TicketCreate,
++    TicketOut,
++    TicketUpdate,
++)
++
++router = APIRouter(prefix="/tickets", tags=["tickets"])
++
++STAFF_TRANSITIONS = {
++    TicketStatus.NEW: {TicketStatus.OPEN, TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
++    TicketStatus.OPEN: {TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
++    TicketStatus.PENDING: {TicketStatus.OPEN, TicketStatus.RESOLVED, TicketStatus.CLOSED},
++    TicketStatus.RESOLVED: {TicketStatus.OPEN, TicketStatus.CLOSED},
++    TicketStatus.CLOSED: {TicketStatus.OPEN},
++}
++
++
++def _touch(ticket: Ticket) -> None:
++    ticket.updated_at = datetime.now(timezone.utc)
++
++
++@router.post("", response_model=TicketOut, status_code=status.HTTP_201_CREATED)
++def create_ticket(
++    payload: TicketCreate,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    if is_staff(user):
++        if payload.organization_id is None or payload.requester_id is None:
++            raise HTTPException(
++                status.HTTP_422_UNPROCESSABLE_ENTITY,
++                detail="organization_id and requester_id are required for staff",
++            )
++        requester = db.get(User, payload.requester_id)
++        if (
++            db.get(Organization, payload.organization_id) is None
++            or requester is None
++            or requester.role != Role.CUSTOMER
++            or requester.organization_id != payload.organization_id
++        ):
++            raise HTTPException(
++                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown requester or organization"
++            )
++        organization_id, requester_id = payload.organization_id, requester.id
++    else:
++        if payload.organization_id not in (
++            None,
++            user.organization_id,
++        ) or payload.requester_id not in (
++            None,
++            user.id,
++        ):
++            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
++        organization_id, requester_id = user.organization_id, user.id
++
++    ticket = Ticket(
++        organization_id=organization_id,
++        requester_id=requester_id,
++        subject=payload.subject.strip(),
++        body=payload.body,
++        priority=payload.priority,
++    )
++    db.add(ticket)
++    db.commit()
++    db.refresh(ticket)
++    return ticket
++
++
++@router.get("", response_model=list[TicketOut])
++def list_tickets(
++    status_: TicketStatus | None = Query(default=None, alias="status"),
++    priority: TicketPriority | None = None,
++    assignee_id: int | None = None,
++    organization_id: int | None = None,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    stmt = select(Ticket)
++    if not is_staff(user):
++        stmt = stmt.where(Ticket.organization_id == user.organization_id)
++    elif organization_id is not None:
++        stmt = stmt.where(Ticket.organization_id == organization_id)
++    if status_ is not None:
++        stmt = stmt.where(Ticket.status == status_)
++    if priority is not None:
++        stmt = stmt.where(Ticket.priority == priority)
++    if assignee_id is not None:
++        stmt = stmt.where(Ticket.assignee_id == assignee_id)
++
++    return db.scalars(stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc())).all()
++
++
++@router.get("/{ticket_id}", response_model=TicketOut)
++def get_ticket(
++    ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
++):
++    return load_ticket(db, ticket_id, user)
++
++
++@router.patch("/{ticket_id}", response_model=TicketOut)
++def update_ticket(
++    ticket_id: int,
++    payload: TicketUpdate,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    ticket = load_ticket(db, ticket_id, user)
++    changes = payload.model_dump(exclude_unset=True)
++
++    if not is_staff(user):
++        if set(changes) != {"status"} or changes["status"] != TicketStatus.CLOSED:
++            raise HTTPException(
++                status.HTTP_403_FORBIDDEN, detail="Customers can only close tickets"
++            )
++        if ticket.status == TicketStatus.CLOSED:
++            raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
++        ticket.status = TicketStatus.CLOSED
++        _touch(ticket)
++        db.commit()
++        return ticket
++
++    if "status" in changes and changes["status"] != ticket.status:
++        target = changes["status"]
++        if target not in STAFF_TRANSITIONS[ticket.status]:
++            raise HTTPException(
++                status.HTTP_409_CONFLICT,
++                detail=f"Cannot move ticket from {ticket.status.value} to {target.value}",
++            )
++        ticket.status = changes["status"]
++    if "assignee_id" in changes:
++        assignee_id = changes["assignee_id"]
++        if assignee_id is not None:
++            assignee = db.get(User, assignee_id)
++            if assignee is None or not assignee.is_active or not is_staff(assignee):
++                raise HTTPException(
++                    status.HTTP_422_UNPROCESSABLE_ENTITY,
++                    detail="Tickets can only be assigned to active staff",
++                )
++        ticket.assignee_id = assignee_id
++    if changes.get("subject") is not None:
++        ticket.subject = changes["subject"].strip()
++    if changes.get("priority") is not None:
++        ticket.priority = changes["priority"]
++
++    _touch(ticket)
++    db.commit()
++    db.refresh(ticket)
++    return ticket
++
++
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index ba0a67c5668c1254f54204abf74bafc57473ca9f..4954d4260a8b93ca8e9f67a7060f7577d42d8a53 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -2,7 +2,7 @@ from datetime import datetime
+ 
+ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+ 
+-from ticketing.models import Role
++from ticketing.models import Role, TicketPriority, TicketStatus
+ 
+ MIN_PASSWORD_LENGTH = 12
+ 
+@@ -81,3 +81,54 @@ class UserOut(BaseModel):
+     is_active: bool
+     created_at: datetime
+     last_login_at: datetime | None
++
++
++class TicketCreate(BaseModel):
++    subject: str = Field(min_length=1, max_length=200)
++    body: str = Field(min_length=1, max_length=20_000)
++    priority: TicketPriority = TicketPriority.NORMAL
++    organization_id: int | None = None
++    requester_id: int | None = None
++
++
++class TicketUpdate(BaseModel):
++    subject: str | None = Field(default=None, min_length=1, max_length=200)
++    status: TicketStatus | None = None
++    priority: TicketPriority | None = None
++    assignee_id: int | None = None
++
++
++class TicketOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    organization_id: int
++    requester_id: int
++    assignee_id: int | None
++    subject: str
++    body: str
++    status: TicketStatus
++    priority: TicketPriority
++    created_at: datetime
++    updated_at: datetime
++
++
++
++class TicketTagsUpdate(BaseModel):
++    names: list[str] = Field(max_length=20)
++
++
++class CommentCreate(BaseModel):
++    body: str = Field(min_length=1, max_length=20_000)
++    is_internal: bool = False
++
++
++class CommentOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    ticket_id: int
++    author_id: int
++    body: str
++    is_internal: bool
++    created_at: datetime

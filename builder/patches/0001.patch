@@ -1,0 +1,246 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000000000000000000000000000000000000..01c38c93252f27623f4011e6cf5373a9f7ac6b54
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,3 @@
++TICKETING_DATABASE_URL=sqlite:///./ticketing.db
++TICKETING_LOG_LEVEL=INFO
++TICKETING_SESSION_TTL_HOURS=12
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..be8a75ff2054c95cf735483938ef52b7869d9787
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,7 @@
++__pycache__/
++*.pyc
++.venv/
++.env
++*.db
++.pytest_cache/
++.ruff_cache/
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5d180bdd3226f016bf12d681bcf798c437cfd86
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,20 @@
++# ticketing-service
++
++Internal API behind the support desk. Customers open tickets, the support team triages and answers them.
++
++## Local setup
++
++```
++python -m venv .venv
++source .venv/bin/activate
++pip install -r requirements-dev.txt
++cp .env.example .env
++alembic upgrade head
++uvicorn ticketing.main:app --reload
++```
++
++## Tests
++
++```
++pytest
++```
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..53f53d148643f07aa258ff298a1d57dee2679453
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,16 @@
++[project]
++name = "ticketing-service"
++version = "0.1.0"
++description = "Internal support ticketing API"
++requires-python = ">=3.11"
++
++[tool.pytest.ini_options]
++testpaths = ["tests"]
++addopts = "-q"
++
++[tool.ruff]
++line-length = 100
++target-version = "py311"
++
++[tool.ruff.lint]
++select = ["E", "F", "I", "B"]
+diff --git a/requirements-dev.txt b/requirements-dev.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a575cbd6db6bb564ca7f6ed2b89bade40b5b0f50
+--- /dev/null
++++ b/requirements-dev.txt
+@@ -0,0 +1,3 @@
++-r requirements.txt
++pytest==8.3.4
++httpx==0.28.1
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf2014b0b635e4b0708c2b4539da7f5d230cc9f5
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,5 @@
++fastapi==0.115.6
++uvicorn==0.34.0
++sqlalchemy==2.0.36
++alembic==1.14.0
++pydantic-settings==2.7.0
+diff --git a/tests/__init__.py b/tests/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b297a3531a308e01a624c6a3af2a9018807176b
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,21 @@
++import pytest
++from fastapi.testclient import TestClient
++
++from ticketing.config import Settings
++from ticketing.main import create_app
++from ticketing.models import Base
++
++
++@pytest.fixture
++def app(tmp_path):
++    settings = Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}")
++    app = create_app(settings)
++    Base.metadata.create_all(app.state.engine)
++    yield app
++    app.state.engine.dispose()
++
++
++@pytest.fixture
++def client(app):
++    with TestClient(app) as c:
++        yield c
+diff --git a/tests/test_health.py b/tests/test_health.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..58303b14f570e348fc08877a4f95ec00b8f38078
+--- /dev/null
++++ b/tests/test_health.py
+@@ -0,0 +1,5 @@
++def test_health_reports_ok(client):
++    resp = client.get("/health")
++
++    assert resp.status_code == 200
++    assert resp.json() == {"status": "ok", "database": "ok"}
+diff --git a/ticketing/__init__.py b/ticketing/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3dc1f76bc69e3f559bee6253b24fc93acee9e1f9
+--- /dev/null
++++ b/ticketing/__init__.py
+@@ -0,0 +1 @@
++__version__ = "0.1.0"
+diff --git a/ticketing/config.py b/ticketing/config.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..373d8d90a3008f420e3b21fc2463cb63bc523873
+--- /dev/null
++++ b/ticketing/config.py
+@@ -0,0 +1,16 @@
++from functools import lru_cache
++
++from pydantic_settings import BaseSettings, SettingsConfigDict
++
++
++class Settings(BaseSettings):
++    model_config = SettingsConfigDict(env_prefix="TICKETING_", env_file=".env", extra="ignore")
++
++    database_url: str = "sqlite:///./ticketing.db"
++    log_level: str = "INFO"
++    session_ttl_hours: int = 12
++
++
++@lru_cache
++def get_settings() -> Settings:
++    return Settings()
+diff --git a/ticketing/db.py b/ticketing/db.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9bbf04bbab7ed1b80de77906a7d5bcc9b29ee9f
+--- /dev/null
++++ b/ticketing/db.py
+@@ -0,0 +1,33 @@
++from collections.abc import Iterator
++
++from fastapi import Request
++from sqlalchemy import create_engine, event
++from sqlalchemy.engine import Engine
++from sqlalchemy.orm import DeclarativeBase, Session
++
++
++class Base(DeclarativeBase):
++    pass
++
++
++def make_engine(url: str) -> Engine:
++    if not url.startswith("sqlite"):
++        return create_engine(url)
++
++    engine = create_engine(url, connect_args={"check_same_thread": False})
++
++    @event.listens_for(engine, "connect")
++    def _enable_foreign_keys(dbapi_connection, _record):
++        cursor = dbapi_connection.cursor()
++        cursor.execute("PRAGMA foreign_keys=ON")
++        cursor.close()
++
++    return engine
++
++
++def get_db(request: Request) -> Iterator[Session]:
++    session = request.app.state.session_factory()
++    try:
++        yield session
++    finally:
++        session.close()
+diff --git a/ticketing/main.py b/ticketing/main.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ca8f7c47242a7556b1b0cd91fe0ac962f65286a
+--- /dev/null
++++ b/ticketing/main.py
+@@ -0,0 +1,32 @@
++from fastapi import APIRouter, Depends, FastAPI
++from sqlalchemy import text
++from sqlalchemy.orm import Session, sessionmaker
++
++from ticketing import __version__, models  # noqa: F401
++from ticketing.config import Settings, get_settings
++from ticketing.db import get_db, make_engine
++
++
++def create_app(settings: Settings | None = None) -> FastAPI:
++    settings = settings or get_settings()
++    engine = make_engine(settings.database_url)
++
++    app = FastAPI(title="Ticketing Service", version=__version__)
++    app.state.settings = settings
++    app.state.engine = engine
++    app.state.session_factory = sessionmaker(
++        bind=engine, autoflush=False, expire_on_commit=False
++    )
++
++    api = APIRouter(prefix="/api/v1")
++    app.include_router(api)
++
++    @app.get("/health")
++    def health(db: Session = Depends(get_db)) -> dict[str, str]:
++        db.execute(text("SELECT 1"))
++        return {"status": "ok", "database": "ok"}
++
++    return app
++
++
++app = create_app()
+diff --git a/ticketing/models.py b/ticketing/models.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2720b9c3c2704e2af9bd54a07a468609140d38c0
+--- /dev/null
++++ b/ticketing/models.py
+@@ -0,0 +1,3 @@
++from ticketing.db import Base
++
++__all__ = ["Base"]

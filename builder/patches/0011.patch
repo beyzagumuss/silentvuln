@@ -1,0 +1,198 @@
+diff --git a/Makefile b/Makefile
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd59d586bb6e1526cc28fc05c34b74d290016bfc
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,24 @@
++.PHONY: install test lint fmt run worker migrate
++
++install:
++	pip install -r requirements-dev.txt
++
++test:
++	pytest
++
++lint:
++	ruff check ticketing tests migrations
++	ruff format --check ticketing tests migrations
++
++fmt:
++	ruff format ticketing tests migrations
++	ruff check --fix ticketing tests migrations
++
++run:
++	uvicorn ticketing.main:app --reload
++
++worker:
++	python -m ticketing.worker
++
++migrate:
++	alembic upgrade head
+diff --git a/pyproject.toml b/pyproject.toml
+index 53f53d148643f07aa258ff298a1d57dee2679453..238478d0817e332847f744b96882bb9a11aca40b 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -14,3 +14,6 @@ target-version = "py311"
+ 
+ [tool.ruff.lint]
+ select = ["E", "F", "I", "B"]
++
++[tool.ruff.lint.flake8-bugbear]
++extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+diff --git a/requirements-dev.txt b/requirements-dev.txt
+index a575cbd6db6bb564ca7f6ed2b89bade40b5b0f50..b176b70f3157f8a5f04f8520d088afcaa55eb63b 100644
+--- a/requirements-dev.txt
++++ b/requirements-dev.txt
+@@ -1,3 +1,4 @@
+ -r requirements.txt
+ pytest==8.3.4
+ httpx==0.28.1
++ruff==0.8.4
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+index b6f951d23d3bc3885274197f4aec134d978d4833..7106b60c3abe8f02322124bb52d43006fddf2d09 100644
+--- a/tests/test_auth.py
++++ b/tests/test_auth.py
+@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
+ 
+ from sqlalchemy import select
+ 
+-from ticketing.models import ApiSession, Role, User
+ from tests.conftest import DEFAULT_PASSWORD
++from ticketing.models import ApiSession, Role, User
+ 
+ 
+ def test_login_and_me(client, make_user, login):
+diff --git a/tests/test_users.py b/tests/test_users.py
+index bc93320c7cb9c345285a310f7a49beb912604f82..6066a29d97445278eb0db5899d80838865e224a6 100644
+--- a/tests/test_users.py
++++ b/tests/test_users.py
+@@ -30,8 +30,12 @@ def test_created_password_is_not_stored_in_plaintext(client, make_user, login, d
+     client.post(
+         "/api/v1/users",
+         headers=headers,
+-        json={"email": "new@example.com", "display_name": "New Agent", "role": "agent",
+-              "password": "long enough password"},
++        json={
++            "email": "new@example.com",
++            "display_name": "New Agent",
++            "role": "agent",
++            "password": "long enough password",
++        },
+     )
+ 
+     stored = db.query(User).filter_by(email="new@example.com").one().password_hash
+@@ -45,8 +49,12 @@ def test_agent_cannot_create_users(client, make_user, login):
+     resp = client.post(
+         "/api/v1/users",
+         headers=headers,
+-        json={"email": "x@example.com", "display_name": "X", "role": "agent",
+-              "password": "long enough password"},
++        json={
++            "email": "x@example.com",
++            "display_name": "X",
++            "role": "agent",
++            "password": "long enough password",
++        },
+     )
+ 
+     assert resp.status_code == 403
+@@ -58,8 +66,12 @@ def test_customer_needs_organization(client, make_user, login):
+     resp = client.post(
+         "/api/v1/users",
+         headers=headers,
+-        json={"email": "c@example.com", "display_name": "C", "role": "customer",
+-              "password": "long enough password"},
++        json={
++            "email": "c@example.com",
++            "display_name": "C",
++            "role": "customer",
++            "password": "long enough password",
++        },
+     )
+ 
+     assert resp.status_code == 422
+@@ -84,8 +96,12 @@ def test_duplicate_email_conflicts(client, make_user, login):
+     resp = client.post(
+         "/api/v1/users",
+         headers=headers,
+-        json={"email": "taken@example.com", "display_name": "T", "role": "agent",
+-              "password": "long enough password"},
++        json={
++            "email": "taken@example.com",
++            "display_name": "T",
++            "role": "agent",
++            "password": "long enough password",
++        },
+     )
+ 
+     assert resp.status_code == 409
+diff --git a/ticketing/auth.py b/ticketing/auth.py
+index 69b7f1619556f683a721ab409067c569d67456d7..506bd5b349b2b85597ed936c6d8ba5da92b5acfb 100644
+--- a/ticketing/auth.py
++++ b/ticketing/auth.py
+@@ -42,9 +42,7 @@ def get_current_session(
+     return session
+ 
+ 
+-def get_current_user(
+-    request: Request, session: ApiSession = Depends(get_current_session)
+-) -> User:
++def get_current_user(request: Request, session: ApiSession = Depends(get_current_session)) -> User:
+     request.state.user_id = session.user_id
+     return session.user
+ 
+diff --git a/ticketing/cli.py b/ticketing/cli.py
+index 33b817dcedbfa0872a502f452ef6ae9a10eb403e..96fd9851e26e6677c3bff9861cac7974b611d144 100644
+--- a/ticketing/cli.py
++++ b/ticketing/cli.py
+@@ -33,9 +33,7 @@ def create_admin(email: str, display_name: str) -> int:
+                 email=email,
+                 display_name=display_name,
+                 role=Role.ADMIN,
+-                password_hash=hash_password(
+-                    password, iterations=settings.password_hash_iterations
+-                ),
++                password_hash=hash_password(password, iterations=settings.password_hash_iterations),
+             )
+         )
+         db.commit()
+diff --git a/ticketing/routers/organizations.py b/ticketing/routers/organizations.py
+index 82b65f0b2aa993e8d00f6b0080f2b159952982b4..8e18e55ec2fa91f138d5aaf25a4319dadfc67575 100644
+--- a/ticketing/routers/organizations.py
++++ b/ticketing/routers/organizations.py
+@@ -24,7 +24,9 @@ def create_organization(
+         db.commit()
+     except IntegrityError:
+         db.rollback()
+-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Organization already exists")
++        raise HTTPException(
++            status.HTTP_409_CONFLICT, detail="Organization already exists"
++        ) from None
+     db.refresh(org)
+     return org
+ 
+diff --git a/ticketing/routers/users.py b/ticketing/routers/users.py
+index 0565e4623ec7081e91b77cef20e2c7740ae886b5..4b7c6a07dca2696006cc29a7e410756e5726a6a8 100644
+--- a/ticketing/routers/users.py
++++ b/ticketing/routers/users.py
+@@ -22,7 +22,10 @@ def create_user(
+     _: User = Depends(require_admin),
+     db: Session = Depends(get_db),
+ ):
+-    if payload.organization_id is not None and db.get(Organization, payload.organization_id) is None:
++    if (
++        payload.organization_id is not None
++        and db.get(Organization, payload.organization_id) is None
++    ):
+         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown organization")
+ 
+     user = User(
+@@ -39,7 +42,7 @@ def create_user(
+         db.commit()
+     except IntegrityError:
+         db.rollback()
+-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Email already registered")
++        raise HTTPException(status.HTTP_409_CONFLICT, detail="Email already registered") from None
+     db.refresh(user)
+     return user
+ 

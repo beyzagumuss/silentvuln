@@ -1,0 +1,53 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 78165db4d5038eb1f9b72204d26eedd7d1be6c9c..716ecfbade53791da08235ab20e2c051187bd8eb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,29 @@
+ 
+ Notable changes to the API and its configuration. Dates are release dates.
+ 
++## [0.4.0] - 2026-10-05
++
++### Added
++- Every response carries an `X-Request-ID` header. An incoming id from the load balancer is
++  kept if it looks sane. Audit events store the request id.
++- JSON logs (`TICKETING_LOG_FORMAT=json`, the default) with one access line per request.
++- Error responses are always `{"detail": ..., "request_id": ...}`, including validation
++  errors and unhandled exceptions.
++- Rate limit on `POST /auth/password`.
++- CI workflow and a Dockerfile.
++
++### Changed
++- Rate limiting only applies to `POST /auth/login` (per client and email). The global
++  per-client limit from 0.3.1 throttled the frontend's polling and has been removed, along
++  with `TICKETING_RATE_LIMIT`.
++- API responses get `Cache-Control: no-store`.
++
++### Fixed
++- Timestamps are stored and returned in UTC with an explicit offset. Before this, SQLite
++  dropped the offset and some values came back as naive local times.
++- Customers no longer see `assignee_id`, tags or SLA fields on their tickets.
++- Customers can no longer set `priority` when opening a ticket (403).
++
+ ## [0.3.1] - 2026-09-15
+ 
+ ### Added
+diff --git a/pyproject.toml b/pyproject.toml
+index 749630b8f5114b456dc69b8571073e8d3287d262..408366f94db04bc7145f9a124468f7a69f6e94b4 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "ticketing-service"
+-version = "0.3.1"
++version = "0.4.0"
+ description = "Internal support ticketing API"
+ requires-python = ">=3.11"
+ 
+diff --git a/ticketing/__init__.py b/ticketing/__init__.py
+index 260c070a890dcf7c1bff15a9d7d64570ad806e74..6a9beea82f651e38eec7867b4c22c0c4cf6907eb 100644
+--- a/ticketing/__init__.py
++++ b/ticketing/__init__.py
+@@ -1 +1 @@
+-__version__ = "0.3.1"
++__version__ = "0.4.0"

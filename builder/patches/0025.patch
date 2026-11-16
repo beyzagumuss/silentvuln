@@ -1,0 +1,159 @@
+diff --git a/docs/decisions/0004-drop-the-new-status.md b/docs/decisions/0004-drop-the-new-status.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..a393c3a5a604fbd0f7238a4f9692c1d15ad48fad
+--- /dev/null
++++ b/docs/decisions/0004-drop-the-new-status.md
+@@ -0,0 +1,23 @@
++# 0004. Drop the `new` ticket status
++
++- Status: Accepted
++- Date: 2026-08-06
++- Author: Priya Raman
++
++## Context
++
++Tickets started as `new` and moved to `open` when an agent first touched them. Nobody
++could agree what "touched" meant (viewing? assigning? replying?), the queue view showed
++both statuses side by side, and the SLA work needs a separate first-response timestamp
++anyway.
++
++## Decision
++
++Remove `new`. Tickets start `open`. "Has anyone answered yet" is the first-response
++timestamp from the SLA work, not a status. Migration `0008` moves existing `new` tickets
++and macros to `open`.
++
++## Consequences
++
++Clients sending `status=new` get a 422. The frontend filter was updated in the same
++release.
+diff --git a/docs/decisions/README.md b/docs/decisions/README.md
+index 250e0b3dff04d4cb47b02b9fdc8e2cb524ea2f8a..480f12794c925e9adce8ebe7994157290ad96849 100644
+--- a/docs/decisions/README.md
++++ b/docs/decisions/README.md
+@@ -9,3 +9,4 @@ their status updated.
+ | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+ | [0002](0002-paginated-list-responses.md) | Paginated list responses | Accepted |
+ | [0003](0003-tags-in-their-own-table.md) | Tags in their own table | Accepted |
++| [0004](0004-drop-the-new-status.md) | Drop the `new` ticket status | Accepted |
+diff --git a/migrations/versions/0008_merge_new_status.py b/migrations/versions/0008_merge_new_status.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7dd0ad4b3feb27f7c883b55a5b130375604f5920
+--- /dev/null
++++ b/migrations/versions/0008_merge_new_status.py
+@@ -0,0 +1,25 @@
++"""fold the "new" ticket status into "open"
++
++Revision ID: 0008
++Revises: 0007
++Create Date: 2026-08-07
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0008"
++down_revision = "0007"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.execute(sa.text("UPDATE tickets SET status = 'open' WHERE status = 'new'"))
++    op.execute(sa.text("UPDATE macros SET set_status = 'open' WHERE set_status = 'new'"))
++
++
++def downgrade() -> None:
++    # Nothing to undo: "open" is a valid status in both versions.
++    pass
+diff --git a/tests/test_audit.py b/tests/test_audit.py
+index bee6035ebc59999c210af78309b52db7db3ad11a..48eff3da8da1b3879f1ff1f3ccb33b7d4f0add4c 100644
+--- a/tests/test_audit.py
++++ b/tests/test_audit.py
+@@ -88,7 +88,7 @@ def test_ticket_lifecycle_history(client, desk, login, make_tag):
+         "priority": ["normal", "high"],
+     }
+     assert history[2]["details"] == {"tags": [[], ["billing"]]}
+-    assert history[3]["details"] == {"status": ["new", "pending"]}
++    assert history[3]["details"] == {"status": ["open", "pending"]}
+     assert all(h["organization_id"] == desk["org"].id for h in history)
+ 
+ 
+@@ -111,7 +111,7 @@ def test_customer_close_is_recorded(client, desk, login, make_ticket, db):
+     )
+ 
+     (event,) = events(db, entity_type="ticket", entity_id=ticket.id)
+-    assert event.details == {"status": ["new", "closed"]}
++    assert event.details == {"status": ["open", "closed"]}
+     assert event.actor_id == desk["customer"].id
+ 
+ 
+diff --git a/tests/test_comments.py b/tests/test_comments.py
+index d8eee8145613bcc61d91b15c2b99199e8bd769d4..b7cf8a3a263700c1b034d1cfdde3b4fdfca98726 100644
+--- a/tests/test_comments.py
++++ b/tests/test_comments.py
+@@ -54,7 +54,7 @@ def test_internal_note_does_not_change_status(client, desk, login, make_ticket):
+     status = client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).json()[
+         "status"
+     ]
+-    assert status == "new"
++    assert status == "open"
+ 
+ 
+ def test_customer_cannot_post_internal_note(client, desk, login, make_ticket):
+diff --git a/tests/test_tickets.py b/tests/test_tickets.py
+index 57747d5a33eeb7b2beb1d5c6e3bb263de4432ca5..c7682ddea11d796516e751bbb890b08661a55d20 100644
+--- a/tests/test_tickets.py
++++ b/tests/test_tickets.py
+@@ -15,7 +15,7 @@ def test_customer_opens_ticket_for_own_org(client, desk, login):
+     assert body["subject"] == "Cannot export invoices"
+     assert body["organization_id"] == desk["org"].id
+     assert body["requester_id"] == desk["customer"].id
+-    assert body["status"] == "new" and body["priority"] == "normal"
++    assert body["status"] == "open" and body["priority"] == "normal"
+     assert body["tags"] == []
+ 
+ 
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 02b837bd33953824b3356a6a3974451ed96faf60..b20439204c96e1fbaa62f8cb083ed0b092cd4632 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -42,7 +42,6 @@ class Role(str, enum.Enum):
+ 
+ 
+ class TicketStatus(str, enum.Enum):
+-    NEW = "new"
+     OPEN = "open"
+     PENDING = "pending"
+     RESOLVED = "resolved"
+@@ -106,7 +105,7 @@ class Ticket(Base):
+     subject: Mapped[str] = mapped_column(String(200))
+     body: Mapped[str] = mapped_column(Text)
+     status: Mapped[TicketStatus] = mapped_column(
+-        _str_enum(TicketStatus), default=TicketStatus.NEW, index=True
++        _str_enum(TicketStatus), default=TicketStatus.OPEN, index=True
+     )
+     priority: Mapped[TicketPriority] = mapped_column(
+         _str_enum(TicketPriority), default=TicketPriority.NORMAL
+diff --git a/ticketing/ticket_ops.py b/ticketing/ticket_ops.py
+index a85e63faba50bb22db6eafc671a2c3a313a4333e..4b51d2d96895c92d57e76a57e39cfccc6732e696 100644
+--- a/ticketing/ticket_ops.py
++++ b/ticketing/ticket_ops.py
+@@ -9,7 +9,6 @@ from ticketing.models import Comment, Tag, Ticket, TicketPriority, TicketStatus,
+ from ticketing.permissions import is_staff
+ 
+ STAFF_TRANSITIONS = {
+-    TicketStatus.NEW: {TicketStatus.OPEN, TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
+     TicketStatus.OPEN: {TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
+     TicketStatus.PENDING: {TicketStatus.OPEN, TicketStatus.RESOLVED, TicketStatus.CLOSED},
+     TicketStatus.RESOLVED: {TicketStatus.OPEN, TicketStatus.CLOSED},
+@@ -65,7 +64,7 @@ def post_comment(
+     previous_status = ticket.status
+     now = datetime.now(timezone.utc)
+     if not is_internal:
+-        if staff and ticket.status in (TicketStatus.NEW, TicketStatus.OPEN):
++        if staff and ticket.status == TicketStatus.OPEN:
+             ticket.status = TicketStatus.PENDING
+         elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
+             ticket.status = TicketStatus.OPEN

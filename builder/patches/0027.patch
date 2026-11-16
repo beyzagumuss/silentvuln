@@ -1,0 +1,49 @@
+diff --git a/ticketing/notifications.py b/ticketing/notifications.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f407e57ced268dfe6fb0e2385f076db03538da33
+--- /dev/null
++++ b/ticketing/notifications.py
+@@ -0,0 +1,24 @@
++import logging
++
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from ticketing.models import Comment, Ticket, TicketStatus, TicketWatcher, User
++from ticketing.permissions import is_staff
++
++logger = logging.getLogger("ticketing.notifications")
++
++
++def _watchers(db: Session, ticket: Ticket, actor: User, *, staff_only: bool = False) -> list[User]:
++    users = db.scalars(
++        select(User)
++        .join(TicketWatcher, TicketWatcher.user_id == User.id)
++        .where(TicketWatcher.ticket_id == ticket.id, User.is_active.is_(True), User.id != actor.id)
++        .order_by(User.id)
++    ).all()
++    return [u for u in users if is_staff(u) or not staff_only]
++
++
++def notify_comment(db: Session, ticket: Ticket, comment: Comment, author: User) -> None:
++    for recipient in _watchers(db, ticket, author, staff_only=comment.is_internal):
++        logger.info("sent notification to user_id=%s for ticket_id=%s", recipient.id, ticket.id)
+diff --git a/ticketing/ticket_ops.py b/ticketing/ticket_ops.py
+index e5423ca6f31b4a36f2eedf9dbfe86532e60bf4f9..980c371368bac2bb7d85820393d1505bc80df68c 100644
+--- a/ticketing/ticket_ops.py
++++ b/ticketing/ticket_ops.py
+@@ -15,6 +15,7 @@ from ticketing.models import (
+     TicketWatcher,
+     User,
+ )
++from ticketing.notifications import notify_comment
+ from ticketing.permissions import is_staff
+ 
+ STAFF_TRANSITIONS = {
+@@ -104,4 +105,6 @@ def post_comment(
+             details={"status": [previous_status.value, ticket.status.value]},
+         )
+     touch(ticket)
++    db.flush()
++    notify_comment(db, ticket, comment, author)
+     return comment

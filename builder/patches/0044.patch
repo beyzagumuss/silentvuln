@@ -1,0 +1,152 @@
+diff --git a/README.md b/README.md
+index e3e9d87c1dcce6f7ee56426c4c888cfd2b9b5309..68f13117f1928389ac0d9bd5e05aaa15754b2a01 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,10 @@
+ # ticketing-service
+ 
+-Internal API behind the support desk. Customers open tickets, the support team triages and answers them.
++Internal API behind the Halvorsen Labs support desk. Customers open tickets, the support
++team triages and answers them. The web frontend and the email bridge both talk to this
++service over `/api/v1`.
++
++Stack: Python 3.11, FastAPI, SQLAlchemy 2, Alembic, SQLite (Postgres in staging/prod).
+ 
+ ## Local setup
+ 
+@@ -10,9 +14,12 @@ source .venv/bin/activate
+ pip install -r requirements-dev.txt
+ cp .env.example .env
+ alembic upgrade head
++python -m ticketing.cli create-admin --email you@halvorsen.example --name "Your Name"
+ uvicorn ticketing.main:app --reload
+ ```
+ 
++API docs are served at http://localhost:8000/docs once the server is running.
++
+ ## Notification worker
+ 
+ Ticket events are written to the `notifications` table and delivered by a separate process:
+@@ -22,10 +29,63 @@ python -m ticketing.worker          # poll forever
+ python -m ticketing.worker --once   # process one batch and exit
+ ```
+ 
+-Failed deliveries are retried with exponential backoff (up to `TICKETING_NOTIFICATION_MAX_ATTEMPTS`).
++Failed deliveries are retried with exponential backoff (up to
++`TICKETING_NOTIFICATION_MAX_ATTEMPTS`). Run a single worker; there is no locking between
++instances yet.
++
++## Configuration
++
++All settings are environment variables with the `TICKETING_` prefix (a local `.env` file
++works too). See `ticketing/config.py` for defaults.
++
++| Variable | Default | Notes |
++|---|---|---|
++| `TICKETING_DATABASE_URL` | `sqlite:///./ticketing.db` | |
++| `TICKETING_LOG_LEVEL` | `INFO` | |
++| `TICKETING_LOG_FORMAT` | `json` | `text` is easier to read locally |
++| `TICKETING_SESSION_TTL_HOURS` | `12` | lifetime of a login token |
++| `TICKETING_PASSWORD_HASH_ITERATIONS` | `600000` | old hashes are upgraded on login |
++| `TICKETING_LOGIN_RATE_LIMIT` | `10` | attempts per window, per client and email |
++| `TICKETING_LOGIN_RATE_WINDOW_SECONDS` | `300` | |
++| `TICKETING_NOTIFICATION_POLL_SECONDS` | `5` | worker poll interval |
++
++## Project layout
++
++```
++ticketing/
++  main.py            app factory, router wiring
++  config.py          settings
++  models.py          database models
++  schemas.py         request/response models
++  routers/           one module per resource
++  ticket_ops.py      ticket state changes shared by routers and macros
++  sla.py             SLA targets and due dates
++  notifications.py   who gets notified about what
++  worker.py          notification delivery
++  audit.py           audit trail helpers
++migrations/          alembic revisions
++tests/
++docs/                architecture notes
++```
++
++More background in [docs/architecture.md](docs/architecture.md).
+ 
+-## Tests
++## Development
+ 
+ ```
+-pytest
++make test     # pytest
++make lint     # ruff check + format check
++make fmt      # ruff format
+ ```
++
++### Conventions
++
++- Branch off `main`, keep PRs small, squash-merge. Reference the issue number in the PR title.
++- Every schema change gets an Alembic revision. We number them by hand (`0010_...`), and
++  the migration test in `tests/test_migrations.py` must keep passing.
++- New endpoints go under `/api/v1` in the matching `routers/` module, with tests next to
++  the existing ones for that resource.
++- Timestamps are UTC everywhere; the API returns them with an explicit offset.
++- Errors are `{"detail": ..., "request_id": ...}`. Raise `HTTPException` and let the
++  handlers in `errors.py` shape the response.
++- Run `make lint` before pushing, CI runs the same checks.
+diff --git a/docs/architecture.md b/docs/architecture.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..006c975fa570c1bfb8f4d7ab541f5dff1b519a6a
+--- /dev/null
++++ b/docs/architecture.md
+@@ -0,0 +1,50 @@
++# Architecture notes
++
++## Request flow
++
++1. `observability.install_request_context` assigns a request id (or keeps the one from the
++   load balancer), times the request and writes one access log line.
++2. Routers in `ticketing/routers/` do the work. Authentication is a FastAPI dependency
++   (`auth.get_current_user`, `auth.require_staff`, `auth.require_admin`).
++3. Errors are turned into `{"detail", "request_id"}` responses by `errors.py`.
++
++## Tenancy
++
++Every customer belongs to exactly one organization. Staff (agents and admins) have no
++organization and can see everything. `permissions.load_ticket` is the one place that
++decides whether a ticket is visible; anything outside the caller's organization is a 404.
++
++Customers get a reduced ticket representation (`CustomerTicketOut`): no tags, assignee or
++SLA internals.
++
++## Ticket lifecycle
++
++```
++open -> pending -> resolved -> closed
++  ^        |           |
++  +--------+-----------+   (reopen)
++```
++
++- A public staff reply moves `open` to `pending` (waiting on the customer).
++- A customer reply moves `pending`/`resolved` back to `open`.
++- Customers can close their own tickets. Everything else is staff only.
++- `ticket_ops.py` holds these rules so that macros follow the same path as manual edits.
++
++## SLA
++
++Each priority has a first-response and a resolution target (`sla_policies`). Due dates are
++computed when a ticket is created and when its priority changes. Policy changes only
++affect new tickets. `?overdue=true` on the ticket list uses `sla.overdue_clause`.
++
++## Audit log
++
++`audit.record` stages an `audit_events` row in the same session as the change, so a
++rolled-back request leaves no trace. Rows carry the request id. Passwords and hashes are
++never written to the log.
++
++## Notifications
++
++Handlers write rows to `notifications` (the outbox) inside the request transaction.
++`python -m ticketing.worker` picks up due rows, delivers them and retries with backoff.
++Internal notes only notify staff watchers. Delivery is currently a log line; swapping in
++a real sender means passing a different callable to `worker.run`.

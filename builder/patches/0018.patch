@@ -1,0 +1,12 @@
+diff --git a/README.md b/README.md
+index d1a46072a2d077d158bae90f150c6a38e4456a2e..c1038912367587055a091b7628596cd1e05c937d 100644
+--- a/README.md
++++ b/README.md
+@@ -19,3 +19,7 @@ uvicorn ticketing.main:app --reload
+ ```
+ pytest
+ ```
++
++## Conventions
++
++- Branch off `main`, keep PRs small, squash-merge. Reference the issue number in the PR title.

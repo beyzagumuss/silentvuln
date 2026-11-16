@@ -1,0 +1,526 @@
+diff --git a/docs/decisions/0003-tags-in-their-own-table.md b/docs/decisions/0003-tags-in-their-own-table.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff6e540570ccc435a253f48604e1bea6a808835a
+--- /dev/null
++++ b/docs/decisions/0003-tags-in-their-own-table.md
+@@ -0,0 +1,27 @@
++# 0003. Tags in their own table
++
++- Status: Accepted
++- Date: 2026-07-28
++- Author: Priya Raman
++
++## Context
++
++Tags started as a comma-separated `tickets.tags` column so we could ship something in the
++first sprint. In practice:
++
++- `?tag=bill` matched `billing` because filtering was a `LIKE`.
++- The same tag shows up as `Billing`, `billing` and `billing ` depending on who typed it.
++- There is no list of tags to pick from in the UI.
++
++## Decision
++
++Add `tags` and a `ticket_tags` join table. Tag names are lowercase, unique, at most 40
++characters, and only admins can create them (`POST /tags`). Tickets reference existing tags;
++unknown names are a 422 instead of silently creating a new spelling.
++
++Migration `0006` splits the old column, normalizes the names and drops it.
++
++## Consequences
++
++Filtering by tag is an exact match. Agents need a tag to exist before using it, which
++support leads asked for anyway. Customers no longer see tags (internal triage data).
+diff --git a/docs/decisions/README.md b/docs/decisions/README.md
+index 1f398d8fd56a1982984cd161597d6edb18b1b759..250e0b3dff04d4cb47b02b9fdc8e2cb524ea2f8a 100644
+--- a/docs/decisions/README.md
++++ b/docs/decisions/README.md
+@@ -8,3 +8,4 @@ their status updated.
+ |---|---|---|
+ | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+ | [0002](0002-paginated-list-responses.md) | Paginated list responses | Accepted |
++| [0003](0003-tags-in-their-own-table.md) | Tags in their own table | Accepted |
+diff --git a/migrations/versions/0006_tags_table.py b/migrations/versions/0006_tags_table.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9497283007d336239091b9bb167bc1fe6a9e3ee2
+--- /dev/null
++++ b/migrations/versions/0006_tags_table.py
+@@ -0,0 +1,91 @@
++"""move ticket tags into their own table
++
++Revision ID: 0006
++Revises: 0005
++Create Date: 2026-07-29
++
++"""
++
++from datetime import datetime, timezone
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0006"
++down_revision = "0005"
++branch_labels = None
++depends_on = None
++
++
++def _split(raw: str) -> list[str]:
++    names = []
++    for part in (raw or "").split(","):
++        name = part.strip().lower()
++        if name and name not in names:
++            names.append(name[:40])
++    return names
++
++
++def upgrade() -> None:
++    tags = op.create_table(
++        "tags",
++        sa.Column("id", sa.Integer(), primary_key=True),
++        sa.Column("name", sa.String(40), nullable=False, unique=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++    )
++    ticket_tags = op.create_table(
++        "ticket_tags",
++        sa.Column(
++            "ticket_id",
++            sa.Integer(),
++            sa.ForeignKey("tickets.id", ondelete="CASCADE"),
++            primary_key=True,
++        ),
++        sa.Column(
++            "tag_id", sa.Integer(), sa.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True
++        ),
++    )
++
++    conn = op.get_bind()
++    rows = conn.execute(sa.text("SELECT id, tags FROM tickets WHERE tags != ''")).all()
++    per_ticket = {ticket_id: _split(raw) for ticket_id, raw in rows}
++    names = sorted({name for ticket_names in per_ticket.values() for name in ticket_names})
++    if names:
++        now = datetime.now(timezone.utc)
++        op.bulk_insert(tags, [{"name": name, "created_at": now} for name in names])
++        ids = dict(conn.execute(sa.text("SELECT name, id FROM tags")).all())
++        op.bulk_insert(
++            ticket_tags,
++            [
++                {"ticket_id": ticket_id, "tag_id": ids[name]}
++                for ticket_id, ticket_names in sorted(per_ticket.items())
++                for name in ticket_names
++            ],
++        )
++
++    with op.batch_alter_table("tickets") as batch:
++        batch.drop_column("tags")
++
++
++def downgrade() -> None:
++    with op.batch_alter_table("tickets") as batch:
++        batch.add_column(sa.Column("tags", sa.String(500), nullable=False, server_default=""))
++
++    conn = op.get_bind()
++    rows = conn.execute(
++        sa.text(
++            "SELECT tt.ticket_id, t.name FROM ticket_tags tt JOIN tags t ON t.id = tt.tag_id "
++            "ORDER BY tt.ticket_id, t.name"
++        )
++    ).all()
++    joined: dict[int, list[str]] = {}
++    for ticket_id, name in rows:
++        joined.setdefault(ticket_id, []).append(name)
++    for ticket_id, names in joined.items():
++        conn.execute(
++            sa.text("UPDATE tickets SET tags = :tags WHERE id = :id"),
++            {"tags": ",".join(names), "id": ticket_id},
++        )
++
++    op.drop_table("ticket_tags")
++    op.drop_table("tags")
+diff --git a/tests/conftest.py b/tests/conftest.py
+index a8635baa081f3e3323d1ffa55ef743f788cdb8b5..9010b0ad798de755b20243b594715275dea7c92f 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
+ 
+ from ticketing.config import Settings
+ from ticketing.main import create_app
+-from ticketing.models import Base, Organization, Role, Ticket, User
++from ticketing.models import Base, Organization, Role, Tag, Ticket, User
+ from ticketing.security import hash_password
+ from ticketing.sla import ensure_default_policies
+ 
+@@ -102,6 +102,17 @@ def make_ticket(db):
+     return _make
+ 
+ 
++@pytest.fixture
++def make_tag(db):
++    def _make(name):
++        tag = Tag(name=name)
++        db.add(tag)
++        db.commit()
++        return tag
++
++    return _make
++
++
+ @pytest.fixture
+ def desk(make_org, make_user):
+     org = make_org("Northwind Traders")
+diff --git a/tests/test_audit.py b/tests/test_audit.py
+index e803cc480ac56aaee0d7ee7321ad7dab5000fb08..bee6035ebc59999c210af78309b52db7db3ad11a 100644
+--- a/tests/test_audit.py
++++ b/tests/test_audit.py
+@@ -60,7 +60,8 @@ def test_password_is_never_written_to_audit_log(client, desk, login, db):
+     assert events(db, action="auth.password_changed")
+ 
+ 
+-def test_ticket_lifecycle_history(client, desk, login):
++def test_ticket_lifecycle_history(client, desk, login, make_tag):
++    make_tag("billing")
+     customer, agent = login(desk["customer"]), login(desk["agent"])
+     ticket_id = client.post(
+         "/api/v1/tickets", headers=customer, json={"subject": "Refund", "body": "Charged twice"}
+@@ -130,10 +131,13 @@ def test_admin_actions_are_recorded(client, desk, login, db):
+     org_id = client.post(
+         "/api/v1/organizations", headers=headers, json={"name": "Fabrikam"}
+     ).json()["id"]
++    tag_id = client.post("/api/v1/tags", headers=headers, json={"name": "vip"}).json()["id"]
++    client.delete(f"/api/v1/tags/{tag_id}", headers=headers)
+     client.patch(f"/api/v1/users/{desk['agent'].id}", headers=headers, json={"is_active": False})
+ 
+     org_event = events(db, action="organization.created")[0]
+     assert org_event.entity_id == org_event.organization_id == org_id
++    assert [e.details for e in events(db, entity_type="tag")] == [{"name": "vip"}] * 2
+     assert events(db, action="user.updated")[0].details == {"is_active": [True, False]}
+ 
+ 
+diff --git a/tests/test_migrations.py b/tests/test_migrations.py
+index c299a177fb1367ad9a35bb7f1d3074d530ad31a0..ab94498373e3be7ca87dfd1ec329978555de0a91 100644
+--- a/tests/test_migrations.py
++++ b/tests/test_migrations.py
+@@ -41,3 +41,35 @@ def test_migrations_seed_default_sla_policies(tmp_path):
+         ).all()
+ 
+     assert {r[0]: (r[1], r[2]) for r in rows} == {p.value: t for p, t in DEFAULT_TARGETS.items()}
++
++
++def test_tags_migration_downgrades_to_text(tmp_path):
++    url = f"sqlite:///{tmp_path / 'down.db'}"
++    cfg = Config(str(ROOT / "alembic.ini"))
++    cfg.set_main_option("script_location", str(ROOT / "migrations"))
++    cfg.set_main_option("sqlalchemy.url", url)
++    command.upgrade(cfg, "0005")
++    engine = create_engine(url)
++    with engine.begin() as conn:
++        now = "2026-07-01 09:00:00.000000"
++        conn.exec_driver_sql(
++            "INSERT INTO organizations (id, name, plan, created_at) VALUES (1, 'Acme', 'pro', ?)",
++            (now,),
++        )
++        conn.exec_driver_sql(
++            "INSERT INTO users (id, organization_id, email, display_name, role, password_hash, "
++            "is_active, created_at) VALUES (1, 1, 'c@acme.example', 'C', 'customer', 'x', 1, ?)",
++            (now,),
++        )
++        conn.exec_driver_sql(
++            "INSERT INTO tickets (id, organization_id, requester_id, subject, body, status, "
++            "priority, created_at, updated_at, tags) VALUES "
++            "(1, 1, 1, 's', 'b', 'new', 'high', ?, ?, 'Billing, vip,billing')",
++            (now, now),
++        )
++    command.upgrade(cfg, "0006")
++    command.downgrade(cfg, "0005")
++
++    with engine.connect() as conn:
++        rows = dict(conn.exec_driver_sql("SELECT id, tags FROM tickets").all())
++    assert rows == {1: "billing,vip"}
+diff --git a/tests/test_tags.py b/tests/test_tags.py
+index 4ada77b39c7f4baa587f9ff019cbee02f6641552..20992adc43d6eba2b2fc06e80662eb67228e0aff 100644
+--- a/tests/test_tags.py
++++ b/tests/test_tags.py
+@@ -1,4 +1,28 @@
+-def test_agent_sets_tags_and_filters_by_tag(client, desk, login, make_ticket):
++def test_admin_manages_tags(client, desk, login):
++    headers = login(desk["admin"])
++
++    created = client.post("/api/v1/tags", headers=headers, json={"name": "billing"})
++    duplicate = client.post("/api/v1/tags", headers=headers, json={"name": "billing"})
++    invalid = client.post("/api/v1/tags", headers=headers, json={"name": "Not A Tag"})
++
++    assert created.status_code == 201
++    assert duplicate.status_code == 409
++    assert invalid.status_code == 422
++    assert client.delete(f"/api/v1/tags/{created.json()['id']}", headers=headers).status_code == 204
++
++
++def test_agents_list_but_cannot_create_tags(client, desk, login, make_tag):
++    make_tag("vpn")
++    headers = login(desk["agent"])
++
++    assert [t["name"] for t in client.get("/api/v1/tags", headers=headers).json()] == ["vpn"]
++    assert client.post("/api/v1/tags", headers=headers, json={"name": "x"}).status_code == 403
++    assert client.get("/api/v1/tags", headers=login(desk["customer"])).status_code == 403
++
++
++def test_agent_tags_ticket_and_filters_by_tag(client, desk, login, make_ticket, make_tag):
++    make_tag("billing")
++    make_tag("vpn")
+     tagged = make_ticket(desk["customer"])
+     make_ticket(desk["customer"])
+     headers = login(desk["agent"])
+@@ -6,16 +30,27 @@ def test_agent_sets_tags_and_filters_by_tag(client, desk, login, make_ticket):
+     resp = client.put(
+         f"/api/v1/tickets/{tagged.id}/tags",
+         headers=headers,
+-        json={"names": [" vpn ", "billing"]},
++        json={"names": ["vpn", "billing", "vpn"]},
+     )
+ 
+     assert resp.status_code == 200
+-    assert resp.json()["tags"] == ["vpn", "billing"]
++    assert resp.json()["tags"] == ["billing", "vpn"]
+     page = client.get("/api/v1/tickets?tag=vpn", headers=headers).json()
+     assert [t["id"] for t in page["items"]] == [tagged.id]
+ 
+ 
+-def test_customers_cannot_tag(client, desk, login, make_ticket):
++def test_unknown_tags_rejected(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = client.put(
++        f"/api/v1/tickets/{ticket.id}/tags", headers=login(desk["agent"]), json={"names": ["nope"]}
++    )
++
++    assert resp.status_code == 422
++
++
++def test_customers_cannot_tag(client, desk, login, make_ticket, make_tag):
++    make_tag("vpn")
+     ticket = make_ticket(desk["customer"])
+ 
+     resp = client.put(
+@@ -25,3 +60,14 @@ def test_customers_cannot_tag(client, desk, login, make_ticket):
+     )
+ 
+     assert resp.status_code == 403
++
++
++def test_deleting_tag_detaches_it(client, desk, login, make_ticket, make_tag):
++    tag = make_tag("legacy")
++    ticket = make_ticket(desk["customer"])
++    admin = login(desk["admin"])
++    client.put(f"/api/v1/tickets/{ticket.id}/tags", headers=admin, json={"names": ["legacy"]})
++
++    client.delete(f"/api/v1/tags/{tag.id}", headers=admin)
++
++    assert client.get(f"/api/v1/tickets/{ticket.id}", headers=admin).json()["tags"] == []
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 0fae21fd19cce119b3d58ca1fdb6b470cc9635f5..f562a1170e5e96460927105e1c8e31963e949dd8 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
+-from ticketing.routers import audit, auth, organizations, sla, tickets, users
++from ticketing.routers import audit, auth, organizations, sla, tags, tickets, users
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -22,6 +22,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     api.include_router(organizations.router)
+     api.include_router(users.router)
+     api.include_router(tickets.router)
++    api.include_router(tags.router)
+     api.include_router(sla.router)
+     api.include_router(audit.router)
+     app.include_router(api)
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 1e51491f6bc25b5c764af6dd1af54cd3ace1833a..58dbfef0d654181dd298caa8c4d30f3db25a3d53 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -4,11 +4,13 @@ from datetime import datetime, timezone
+ from sqlalchemy import (
+     JSON,
+     Boolean,
++    Column,
+     DateTime,
+     Enum,
+     ForeignKey,
+     Index,
+     String,
++    Table,
+     Text,
+ )
+ from sqlalchemy.orm import Mapped, mapped_column, relationship
+@@ -113,16 +115,34 @@ class Ticket(Base):
+     updated_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, onupdate=utcnow
+     )
+-    tags: Mapped[str] = mapped_column(String(500), default="")
+ 
+     organization: Mapped[Organization] = relationship()
+     requester: Mapped[User] = relationship(foreign_keys=[requester_id])
+     assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id])
++    tags: Mapped[list["Tag"]] = relationship(
++        secondary=lambda: ticket_tags, order_by=lambda: Tag.name
++    )
+     comments: Mapped[list["Comment"]] = relationship(
+         back_populates="ticket", order_by=lambda: Comment.id, cascade="all, delete-orphan"
+     )
+ 
+ 
++ticket_tags = Table(
++    "ticket_tags",
++    Base.metadata,
++    Column("ticket_id", ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True),
++    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
++)
++
++
++class Tag(Base):
++    __tablename__ = "tags"
++
++    id: Mapped[int] = mapped_column(primary_key=True)
++    name: Mapped[str] = mapped_column(String(40), unique=True)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
++
++
+ class Comment(Base):
+     __tablename__ = "comments"
+ 
+diff --git a/ticketing/routers/tags.py b/ticketing/routers/tags.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..83265f69d5376f3ce888409d1ed359fe525961e1
+--- /dev/null
++++ b/ticketing/routers/tags.py
+@@ -0,0 +1,43 @@
++from fastapi import APIRouter, Depends, HTTPException, status
++from sqlalchemy import select
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.orm import Session
++
++from ticketing.audit import record
++from ticketing.auth import require_admin, require_staff
++from ticketing.db import get_db
++from ticketing.models import Tag, User
++from ticketing.schemas import TagCreate, TagOut
++
++router = APIRouter(prefix="/tags", tags=["tags"])
++
++
++@router.get("", response_model=list[TagOut])
++def list_tags(_: User = Depends(require_staff), db: Session = Depends(get_db)):
++    return db.scalars(select(Tag).order_by(Tag.name)).all()
++
++
++@router.post("", response_model=TagOut, status_code=status.HTTP_201_CREATED)
++def create_tag(
++    payload: TagCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)
++):
++    tag = Tag(name=payload.name)
++    db.add(tag)
++    try:
++        record(db, "tag.created", tag, actor=admin, details={"name": tag.name})
++        db.commit()
++    except IntegrityError:
++        db.rollback()
++        raise HTTPException(status.HTTP_409_CONFLICT, detail="Tag already exists") from None
++    db.refresh(tag)
++    return tag
++
++
++@router.delete("/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
++def delete_tag(tag_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
++    tag = db.get(Tag, tag_id)
++    if tag is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++    record(db, "tag.deleted", tag, actor=admin, details={"name": tag.name})
++    db.delete(tag)
++    db.commit()
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index e212039e3a011c6d810cbf85e1c6f5b9adf7b47c..33e329090f2c255158dc53c523a4b7137f082aa3 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -12,10 +12,12 @@ from ticketing.models import (
+     Comment,
+     Organization,
+     Role,
++    Tag,
+     Ticket,
+     TicketPriority,
+     TicketStatus,
+     User,
++    ticket_tags,
+ )
+ from ticketing.permissions import is_staff, load_ticket
+ from ticketing.schemas import (
+@@ -115,7 +117,11 @@ def list_tickets(
+     if assignee_id is not None:
+         stmt = stmt.where(Ticket.assignee_id == assignee_id)
+     if tag is not None:
+-        stmt = stmt.where(Ticket.tags.like(f"%{tag}%"))
++        stmt = (
++            stmt.join(ticket_tags, ticket_tags.c.ticket_id == Ticket.id)
++            .join(Tag, Tag.id == ticket_tags.c.tag_id)
++            .where(Tag.name == tag)
++        )
+ 
+     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+     items = db.scalars(
+@@ -201,9 +207,16 @@ def set_ticket_tags(
+     db: Session = Depends(get_db),
+ ):
+     ticket = load_ticket(db, ticket_id, user)
+-    names = [n.strip() for n in payload.names if n.strip()]
+-    previous = [p.strip() for p in (ticket.tags or "").split(",") if p.strip()]
+-    ticket.tags = ",".join(names)
++    names = sorted(set(payload.names))
++    tags = db.scalars(select(Tag).where(Tag.name.in_(names))).all()
++    missing = set(names) - {t.name for t in tags}
++    if missing:
++        raise HTTPException(
++            status.HTTP_422_UNPROCESSABLE_ENTITY,
++            detail=f"Unknown tags: {', '.join(sorted(missing))}",
++        )
++    previous = [t.name for t in ticket.tags]
++    ticket.tags = list(tags)
+     if previous != names:
+         _touch(ticket)
+         record(db, "ticket.tags_changed", ticket, actor=user, details={"tags": [previous, names]})
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index 9ba707c5b31b57c4b1164fbd8d0506a505b2742c..b90c17715f49b0748f4368509c4f2cac8670784c 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -84,6 +84,20 @@ class UserOut(BaseModel):
+     last_login_at: datetime | None
+ 
+ 
++TAG_PATTERN = "^[a-z0-9][a-z0-9-]{0,39}$"
++
++
++class TagCreate(BaseModel):
++    name: str = Field(pattern=TAG_PATTERN)
++
++
++class TagOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    name: str
++
++
+ class TicketCreate(BaseModel):
+     subject: str = Field(min_length=1, max_length=200)
+     body: str = Field(min_length=1, max_length=20_000)
+@@ -117,8 +131,6 @@ class TicketOut(BaseModel):
+     @field_validator("tags", mode="before")
+     @classmethod
+     def _tag_names(cls, value):
+-        if isinstance(value, str):
+-            return [p.strip() for p in value.split(",") if p.strip()]
+         return [getattr(tag, "name", tag) for tag in value]
+ 
+ 

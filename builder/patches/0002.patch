@@ -1,0 +1,58 @@
+diff --git a/docs/decisions/0001-record-architecture-decisions.md b/docs/decisions/0001-record-architecture-decisions.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fdb721986162b8842f38ee16052f9c2992d3746
+--- /dev/null
++++ b/docs/decisions/0001-record-architecture-decisions.md
+@@ -0,0 +1,20 @@
++# 0001. Record architecture decisions
++
++- Status: Accepted
++- Date: 2026-06-08
++- Author: Elif Arslan
++
++## Context
++
++The service is new and the team is three people in three time zones. Most design talk
++happens in PR threads and gets lost once the PR is merged.
++
++## Decision
++
++Keep short decision records in `docs/decisions/`. One file per decision, written when the
++decision is made, in the same PR as the code. A record is a page at most.
++
++## Consequences
++
++Small cost per PR. Changing our minds later means a new record that supersedes the old
++one, not an edit that hides what we thought at the time.
+diff --git a/docs/decisions/README.md b/docs/decisions/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..661f5b91fcfec1bde57de1e54231d0958f87c27e
+--- /dev/null
++++ b/docs/decisions/README.md
+@@ -0,0 +1,9 @@
++# Decision records
++
++Short notes on choices that shaped the service, newest last. Copy `template.md`, take the
++next number, and open it in the same PR as the change. Superseded records stay here with
++their status updated.
++
++| # | Title | Status |
++|---|---|---|
++| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+diff --git a/docs/decisions/template.md b/docs/decisions/template.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e8ddcab99d3cb925084770ff3d78a53bd8bd747
+--- /dev/null
++++ b/docs/decisions/template.md
+@@ -0,0 +1,11 @@
++# NNNN. Title
++
++- Status: Proposed | Accepted | Superseded by NNNN
++- Date: YYYY-MM-DD
++- Author:
++
++## Context
++
++## Decision
++
++## Consequences

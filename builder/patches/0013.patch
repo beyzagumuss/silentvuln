@@ -1,0 +1,12 @@
+diff --git a/README.md b/README.md
+index b5d180bdd3226f016bf12d681bcf798c437cfd86..d1a46072a2d077d158bae90f150c6a38e4456a2e 100644
+--- a/README.md
++++ b/README.md
+@@ -10,6 +10,7 @@ source .venv/bin/activate
+ pip install -r requirements-dev.txt
+ cp .env.example .env
+ alembic upgrade head
++python -m ticketing.cli create-admin --email you@halvorsen.example --name "Your Name"
+ uvicorn ticketing.main:app --reload
+ ```
+ 

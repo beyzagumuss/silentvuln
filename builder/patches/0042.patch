@@ -1,0 +1,313 @@
+diff --git a/migrations/versions/0009_ticket_watchers.py b/migrations/versions/0009_ticket_watchers.py
+index 64aa179390c9b81d24d12962a490b4c866bbcffb..1f098a58f1baf50e6498cc17fab46377c3aa949f 100644
+--- a/migrations/versions/0009_ticket_watchers.py
++++ b/migrations/versions/0009_ticket_watchers.py
+@@ -31,6 +31,7 @@ def upgrade() -> None:
+     )
+     op.create_index("ix_ticket_watchers_user_id", "ticket_watchers", ["user_id"])
+ 
++    # Backfill: existing requesters and assignees start out as watchers.
+     conn = op.get_bind()
+     now = datetime.now(timezone.utc)
+     rows = conn.execute(sa.text("SELECT id, requester_id, assignee_id FROM tickets")).all()
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 87d8c996d07010149629a37f89410b4083b02b4e..3b71cec571025494c507582ba8e1ba811d9a61e6 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -117,6 +117,7 @@ def make_tag(db):
+ 
+ @pytest.fixture
+ def desk(make_org, make_user):
++    """Two orgs: two customers in the first, one in the other, plus an agent and an admin."""
+     org = make_org("Northwind Traders")
+     other_org = make_org("Contoso")
+     return {
+diff --git a/ticketing/audit.py b/ticketing/audit.py
+index 5319fb5ad9d26e84855c122852515276229b8684..c441185e7c6627d909b729e6a192bdbfddf7fe78 100644
+--- a/ticketing/audit.py
++++ b/ticketing/audit.py
+@@ -1,3 +1,9 @@
++"""Audit trail helpers.
++
++Events are added to the caller's session, so they commit (or roll back) together
++with the change they describe.
++"""
++
+ import enum
+ import re
+ from datetime import datetime
+@@ -23,6 +29,7 @@ def snapshot(obj: Base, *fields: str) -> dict[str, Any]:
+ 
+ 
+ def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[Any]]:
++    """``{field: [old, new]}`` for the fields that changed."""
+     return {
+         name: [before.get(name), value]
+         for name, value in after.items()
+@@ -50,6 +57,7 @@ def record(
+     actor: User | None,
+     details: dict[str, Any] | None = None,
+ ) -> AuditEvent:
++    """Stage an audit event for ``entity``. Flushes first if the entity has no id yet."""
+     if getattr(entity, "id", None) is None:
+         db.flush()
+     event = AuditEvent(
+diff --git a/ticketing/cli.py b/ticketing/cli.py
+index 96fd9851e26e6677c3bff9861cac7974b611d144..19ed5032f41bebe93e338487c14e8c98fe956dbb 100644
+--- a/ticketing/cli.py
++++ b/ticketing/cli.py
+@@ -1,3 +1,5 @@
++"""Small admin CLI. See ``python -m ticketing.cli --help``."""
++
+ import argparse
+ import getpass
+ import sys
+@@ -13,6 +15,7 @@ from ticketing.security import hash_password
+ 
+ 
+ def create_admin(email: str, display_name: str) -> int:
++    """Create the first admin account (or another one)."""
+     settings = get_settings()
+     password = getpass.getpass("Password: ")
+     if len(password) < MIN_PASSWORD_LENGTH:
+diff --git a/ticketing/config.py b/ticketing/config.py
+index afc7559c3951e5476af45e0e1734a203202054ec..fb9973c4f0431610d8fd8f6d682727410ad48567 100644
+--- a/ticketing/config.py
++++ b/ticketing/config.py
+@@ -1,3 +1,5 @@
++"""Runtime settings, read from ``TICKETING_*`` environment variables or ``.env``."""
++
+ from functools import lru_cache
+ 
+ from pydantic_settings import BaseSettings, SettingsConfigDict
+@@ -10,6 +12,7 @@ class Settings(BaseSettings):
+     log_level: str = "INFO"
+     log_format: str = "json"
+     session_ttl_hours: int = 12
++    # Existing hashes are upgraded on login when this changes.
+     password_hash_iterations: int = 600_000
+     notification_poll_seconds: float = 5.0
+     notification_batch_size: int = 50
+diff --git a/ticketing/macros.py b/ticketing/macros.py
+index 6a63f43fdf360a2d1a5efbb6f5e2d3dc0002c6a1..220c75f3a9ba498ecfc93ebe6d623d3f7ec01ba7 100644
+--- a/ticketing/macros.py
++++ b/ticketing/macros.py
+@@ -1,3 +1,5 @@
++"""Applying macros (canned responses) to tickets."""
++
+ from fastapi import HTTPException, status
+ from sqlalchemy.orm import Session
+ 
+@@ -26,6 +28,10 @@ def placeholder_values(ticket: Ticket, agent: User) -> dict[str, str]:
+ 
+ 
+ def apply_macro(db: Session, ticket: Ticket, macro: Macro, agent: User) -> Comment | None:
++    """Run the macro's actions: comment, status, priority, tags.
++
++    An explicit status on the macro wins over the pending transition caused by the reply.
++    """
+     if ticket.status == TicketStatus.CLOSED:
+         raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
+ 
+diff --git a/ticketing/notifications.py b/ticketing/notifications.py
+index d62a65cb345fef9cbce1a2afee1414b8c160c368..b101801db0f9414e7786a00e1d15dd1733135dd3 100644
+--- a/ticketing/notifications.py
++++ b/ticketing/notifications.py
+@@ -1,3 +1,8 @@
++"""Who gets notified about what.
++
++Rows land in the ``notifications`` table; ``ticketing.worker`` delivers them.
++"""
++
+ from sqlalchemy import select
+ from sqlalchemy.orm import Session
+ 
+@@ -45,6 +50,7 @@ def notify_ticket_received(db: Session, ticket: Ticket) -> None:
+ 
+ 
+ def notify_comment(db: Session, ticket: Ticket, comment: Comment, author: User) -> None:
++    """Public replies go to every watcher; internal notes only to staff."""
+     if comment.is_internal:
+         kind, body = "internal_note", f"{author.display_name} added an internal note:\n\n"
+     else:
+@@ -71,5 +77,6 @@ def notify_status_change(db: Session, ticket: Ticket, actor: User, previous: Tic
+         f"{actor.display_name} changed the status of #{ticket.id} "
+         f"from {previous.value} to {ticket.status.value}."
+     )
++    # The actor already knows, everyone else watching hears about it.
+     for recipient in _watchers(db, ticket, actor):
+         enqueue(db, recipient, ticket, "status_changed", body)
+diff --git a/ticketing/observability.py b/ticketing/observability.py
+index 2b5ecb91438e85e46733c694ac36840c552d090d..5862fe3f1abcd8f54bc85e0b15cc46691c470b30 100644
+--- a/ticketing/observability.py
++++ b/ticketing/observability.py
+@@ -1,3 +1,5 @@
++"""Request ids, access logging and the JSON log formatter."""
++
+ import json
+ import logging
+ import re
+@@ -75,6 +77,7 @@ def install_request_context(app: FastAPI) -> None:
+                 "request",
+                 extra={
+                     "method": request.method,
++                    # Path only - query strings can carry things we don't want in logs.
+                     "path": request.url.path,
+                     "status": status_code,
+                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+diff --git a/ticketing/permissions.py b/ticketing/permissions.py
+index ae32e694c40639ec526125034ccae61e0d45ab9d..e562f8363670e95384930f56955a1516d67a877b 100644
+--- a/ticketing/permissions.py
++++ b/ticketing/permissions.py
+@@ -1,3 +1,5 @@
++"""Tenant scoping helpers. Customers only ever see their own organization's data."""
++
+ from fastapi import HTTPException, status
+ from sqlalchemy.orm import Session
+ 
+@@ -18,6 +20,10 @@ def ensure_organization_access(user: User, organization_id: int) -> None:
+ 
+ 
+ def load_ticket(db: Session, ticket_id: int, user: User) -> Ticket:
++    """Fetch a ticket the user is allowed to see.
++
++    Other tenants' tickets give 404 rather than 403 so ids don't leak.
++    """
+     ticket = db.get(Ticket, ticket_id)
+     if ticket is None or not can_access_organization(user, ticket.organization_id):
+         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+diff --git a/ticketing/ratelimit.py b/ticketing/ratelimit.py
+index c615ff1cb54ef0cdc61ee5e159f8a852aff2af46..19f88b7a326920bb36089090ad03014a35743d8d 100644
+--- a/ticketing/ratelimit.py
++++ b/ticketing/ratelimit.py
+@@ -1,3 +1,8 @@
++"""In-process sliding-window rate limiter.
++
++Fine while we run a single API instance. If we scale out this needs to move to Redis.
++"""
++
+ import math
+ import threading
+ import time
+@@ -16,6 +21,7 @@ class RateLimiter:
+         self._lock = threading.Lock()
+ 
+     def hit(self, key: str) -> float | None:
++        """Record a hit for ``key``. Returns None if allowed, else seconds until retry."""
+         now = self._clock()
+         with self._lock:
+             hits = self._hits.setdefault(key, deque())
+@@ -24,6 +30,7 @@ class RateLimiter:
+             if len(hits) >= self.limit:
+                 return max(1, math.ceil(hits[0] + self.window - now))
+             hits.append(now)
++            # Don't let one-off keys pile up forever.
+             if len(self._hits) > 10_000:
+                 self._prune(now)
+             return None
+diff --git a/ticketing/security.py b/ticketing/security.py
+index 6a7be0ab65bed7a6d7a24f55533999458895902a..51f9b86d267d316ce14123d286d73b6b4acc3db6 100644
+--- a/ticketing/security.py
++++ b/ticketing/security.py
+@@ -1,3 +1,5 @@
++"""Password hashing and session token helpers."""
++
+ import base64
+ import hashlib
+ import hmac
+@@ -16,6 +18,7 @@ def _unb64(value: str) -> bytes:
+ 
+ 
+ def hash_password(password: str, *, iterations: int) -> str:
++    """Return an encoded hash: ``pbkdf2_sha256$<iterations>$<salt>$<digest>``."""
+     salt = secrets.token_bytes(SALT_BYTES)
+     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+     return f"{ALGORITHM}${iterations}${_b64(salt)}${_b64(digest)}"
+@@ -34,6 +37,7 @@ def verify_password(password: str, encoded: str) -> bool:
+ 
+ 
+ def needs_rehash(encoded: str, *, iterations: int) -> bool:
++    """True when the stored hash was made with different parameters than we use now."""
+     parts = encoded.split("$")
+     return len(parts) != 4 or parts[0] != ALGORITHM or parts[1] != str(iterations)
+ 
+diff --git a/ticketing/templating.py b/ticketing/templating.py
+index ce00daca947d43f7f53f62f9265f2a1526e076c1..81977750ccc06e00b22519489d5f29faa7a4375d 100644
+--- a/ticketing/templating.py
++++ b/ticketing/templating.py
+@@ -1,3 +1,5 @@
++"""Placeholder substitution for macro bodies (``{{ ticket.id }}`` style)."""
++
+ import re
+ from collections.abc import Mapping
+ 
+@@ -19,4 +21,5 @@ def unknown_placeholders(template: str) -> set[str]:
+ 
+ 
+ def render(template: str, values: Mapping[str, str]) -> str:
++    """Fill in known placeholders and leave anything else untouched."""
+     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), template)
+diff --git a/ticketing/ticket_ops.py b/ticketing/ticket_ops.py
+index 9e1fa83797e94d767c1852f71993c6b631e7c095..4ff33afe88503e6d23d23fa6d821e8047bd5d066 100644
+--- a/ticketing/ticket_ops.py
++++ b/ticketing/ticket_ops.py
+@@ -1,3 +1,5 @@
++"""Ticket state changes shared by the REST handlers and macros."""
++
+ from datetime import datetime, timezone
+ 
+ from fastapi import HTTPException, status
+@@ -34,6 +36,7 @@ def touch(ticket: Ticket) -> None:
+ 
+ 
+ def move_status(ticket: Ticket, target: TicketStatus) -> None:
++    """Validate and apply a status change using the staff transition rules."""
+     if target == ticket.status:
+         return
+     if target not in STAFF_TRANSITIONS[ticket.status]:
+@@ -82,6 +85,12 @@ def can_watch(ticket: Ticket, user: User) -> bool:
+ def post_comment(
+     db: Session, ticket: Ticket, author: User, body: str, *, is_internal: bool
+ ) -> Comment:
++    """Add a comment and apply the usual side effects.
++
++    - staff replies count as the first response and move open tickets to pending
++    - customer replies reopen pending/resolved tickets
++    - watchers get notified
++    """
+     if ticket.status == TicketStatus.CLOSED:
+         raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
+ 
+diff --git a/ticketing/worker.py b/ticketing/worker.py
+index 8decdc64b3c483b81b7dca577d29e7b1c6b6a1c1..24ba2b334f53e0aa5ea44813100195ef1e8b8284 100644
+--- a/ticketing/worker.py
++++ b/ticketing/worker.py
+@@ -1,3 +1,9 @@
++"""Notification delivery worker.
++
++Polls the outbox, delivers due notifications and retries failures with backoff.
++Run a single instance: there is no row locking between workers yet.
++"""
++
+ import argparse
+ import logging
+ import sys
+@@ -27,6 +33,7 @@ def log_sender(notification: Notification, recipient: User) -> None:
+ 
+ 
+ def retry_delay(attempts: int) -> timedelta:
++    """1, 2, 4, ... minutes, capped at an hour."""
+     return timedelta(minutes=min(2 ** (attempts - 1), 60))
+ 
+ 
+@@ -65,6 +72,10 @@ def process_due(
+     max_attempts: int,
+     now: datetime | None = None,
+ ) -> int:
++    """Deliver up to ``batch_size`` due notifications.
++
++    Commits after each one so a single failure doesn't roll back the rest.
++    """
+     now = now or datetime.now(timezone.utc)
+     with session_factory() as db:
+         ids = db.scalars(

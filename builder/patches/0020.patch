@@ -1,0 +1,338 @@
+diff --git a/migrations/versions/0005_sla_policies.py b/migrations/versions/0005_sla_policies.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f9913383935577c3a72b7cf83c3bbe0750d6043
+--- /dev/null
++++ b/migrations/versions/0005_sla_policies.py
+@@ -0,0 +1,52 @@
++"""sla policies
++
++Revision ID: 0005
++Revises: 0004
++Create Date: 2026-07-21
++
++"""
++
++from datetime import datetime, timezone
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0005"
++down_revision = "0004"
++branch_labels = None
++depends_on = None
++
++DEFAULTS = [
++    ("urgent", 60, 240),
++    ("high", 240, 1440),
++    ("normal", 480, 4320),
++    ("low", 1440, 7200),
++]
++
++
++def upgrade() -> None:
++    policies = op.create_table(
++        "sla_policies",
++        sa.Column("id", sa.Integer(), primary_key=True),
++        sa.Column("priority", sa.String(20), nullable=False, unique=True),
++        sa.Column("first_response_minutes", sa.Integer(), nullable=False),
++        sa.Column("resolution_minutes", sa.Integer(), nullable=False),
++        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
++    )
++    now = datetime.now(timezone.utc)
++    op.bulk_insert(
++        policies,
++        [
++            {
++                "priority": priority,
++                "first_response_minutes": first_response,
++                "resolution_minutes": resolution,
++                "updated_at": now,
++            }
++            for priority, first_response, resolution in DEFAULTS
++        ],
++    )
++
++
++def downgrade() -> None:
++    op.drop_table("sla_policies")
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 512f33358479a5e43db809dd2c61b0037c9b979c..a8635baa081f3e3323d1ffa55ef743f788cdb8b5 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -5,6 +5,7 @@ from ticketing.config import Settings
+ from ticketing.main import create_app
+ from ticketing.models import Base, Organization, Role, Ticket, User
+ from ticketing.security import hash_password
++from ticketing.sla import ensure_default_policies
+ 
+ TEST_ITERATIONS = 1_000
+ DEFAULT_PASSWORD = "correct horse battery"
+@@ -22,6 +23,9 @@ def settings(tmp_path):
+ def app(settings):
+     app = create_app(settings)
+     Base.metadata.create_all(app.state.engine)
++    with app.state.session_factory() as session:
++        ensure_default_policies(session)
++        session.commit()
+     yield app
+     app.state.engine.dispose()
+ 
+diff --git a/tests/test_migrations.py b/tests/test_migrations.py
+index a85b517d6068e92e5304c93283fa19a05eb65b93..c299a177fb1367ad9a35bb7f1d3074d530ad31a0 100644
+--- a/tests/test_migrations.py
++++ b/tests/test_migrations.py
+@@ -24,3 +24,20 @@ def test_migrations_match_models(tmp_path):
+ 
+         migrated_indexes = {i["name"] for i in inspector.get_indexes(table.name)}
+         assert migrated_indexes == {i.name for i in table.indexes}, table.name
++
++
++def test_migrations_seed_default_sla_policies(tmp_path):
++    from ticketing.sla import DEFAULT_TARGETS
++
++    url = f"sqlite:///{tmp_path / 'seeded.db'}"
++    cfg = Config(str(ROOT / "alembic.ini"))
++    cfg.set_main_option("script_location", str(ROOT / "migrations"))
++    cfg.set_main_option("sqlalchemy.url", url)
++    command.upgrade(cfg, "head")
++
++    with create_engine(url).connect() as conn:
++        rows = conn.exec_driver_sql(
++            "SELECT priority, first_response_minutes, resolution_minutes FROM sla_policies"
++        ).all()
++
++    assert {r[0]: (r[1], r[2]) for r in rows} == {p.value: t for p, t in DEFAULT_TARGETS.items()}
+diff --git a/tests/test_sla.py b/tests/test_sla.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b04d743096de119922a7f70f65bfc5e24618de5d
+--- /dev/null
++++ b/tests/test_sla.py
+@@ -0,0 +1,71 @@
++from sqlalchemy import select
++
++from ticketing.models import SlaPolicy, TicketPriority
++
++
++def test_staff_list_policies_in_priority_order(client, desk, login):
++    resp = client.get("/api/v1/sla-policies", headers=login(desk["agent"]))
++
++    assert [p["priority"] for p in resp.json()] == ["low", "normal", "high", "urgent"]
++    assert client.get("/api/v1/sla-policies", headers=login(desk["customer"])).status_code == 403
++
++
++def test_admin_updates_policy(client, desk, login, db):
++    admin = login(desk["admin"])
++
++    resp = client.put(
++        "/api/v1/sla-policies/normal",
++        headers=admin,
++        json={"first_response_minutes": 30, "resolution_minutes": 600},
++    )
++
++    assert resp.status_code == 200
++    db.expire_all()
++    policy = db.scalar(select(SlaPolicy).where(SlaPolicy.priority == TicketPriority.NORMAL))
++    assert policy.first_response_minutes == 30
++    assert policy.resolution_minutes == 600
++
++
++def test_policy_validation_and_permissions(client, desk, login):
++    admin = login(desk["admin"])
++
++    inverted = client.put(
++        "/api/v1/sla-policies/high",
++        headers=admin,
++        json={"first_response_minutes": 120, "resolution_minutes": 60},
++    )
++    zero = client.put(
++        "/api/v1/sla-policies/high",
++        headers=admin,
++        json={"first_response_minutes": 0, "resolution_minutes": 60},
++    )
++    unknown = client.put(
++        "/api/v1/sla-policies/critical",
++        headers=admin,
++        json={"first_response_minutes": 1, "resolution_minutes": 60},
++    )
++    agent = client.put(
++        "/api/v1/sla-policies/high",
++        headers=login(desk["agent"]),
++        json={"first_response_minutes": 1, "resolution_minutes": 60},
++    )
++
++    assert inverted.status_code == zero.status_code == unknown.status_code == 422
++    assert agent.status_code == 403
++
++
++def test_policy_change_is_audited(client, desk, login):
++    admin = login(desk["admin"])
++    client.put(
++        "/api/v1/sla-policies/urgent",
++        headers=admin,
++        json={"first_response_minutes": 30, "resolution_minutes": 240},
++    )
++
++    events = client.get("/api/v1/audit-events?entity_type=sla_policy", headers=admin).json()
++
++    assert events["total"] == 1
++    assert events["items"][0]["details"] == {
++        "priority": "urgent",
++        "first_response_minutes": [60, 30],
++    }
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 526090a5730727977e7eb389a687aab04d8fcff4..0fae21fd19cce119b3d58ca1fdb6b470cc9635f5 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
+-from ticketing.routers import audit, auth, organizations, tickets, users
++from ticketing.routers import audit, auth, organizations, sla, tickets, users
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -22,6 +22,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     api.include_router(organizations.router)
+     api.include_router(users.router)
+     api.include_router(tickets.router)
++    api.include_router(sla.router)
+     api.include_router(audit.router)
+     app.include_router(api)
+ 
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 0de3b4a3b647056e3c3e0a5308d5a88ba497277d..1e51491f6bc25b5c764af6dd1af54cd3ace1833a 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -151,3 +151,15 @@ class AuditEvent(Base):
+     created_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, index=True
+     )
++
++
++class SlaPolicy(Base):
++    __tablename__ = "sla_policies"
++
++    id: Mapped[int] = mapped_column(primary_key=True)
++    priority: Mapped[TicketPriority] = mapped_column(_str_enum(TicketPriority), unique=True)
++    first_response_minutes: Mapped[int]
++    resolution_minutes: Mapped[int]
++    updated_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), default=utcnow, onupdate=utcnow
++    )
+diff --git a/ticketing/routers/sla.py b/ticketing/routers/sla.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ffc8589e72bda80fc1c37e6a4a67669e72802592
+--- /dev/null
++++ b/ticketing/routers/sla.py
+@@ -0,0 +1,48 @@
++from fastapi import APIRouter, Depends, HTTPException, status
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from ticketing.audit import diff, record, snapshot
++from ticketing.auth import require_admin, require_staff
++from ticketing.db import get_db
++from ticketing.models import SlaPolicy, TicketPriority, User
++from ticketing.schemas import SlaPolicyOut, SlaPolicyUpdate
++
++router = APIRouter(prefix="/sla-policies", tags=["sla"])
++
++FIELDS = ("first_response_minutes", "resolution_minutes")
++
++
++@router.get("", response_model=list[SlaPolicyOut])
++def list_policies(_: User = Depends(require_staff), db: Session = Depends(get_db)):
++    policies = db.scalars(select(SlaPolicy)).all()
++    order = list(TicketPriority)
++    return sorted(policies, key=lambda p: order.index(p.priority))
++
++
++@router.put("/{priority}", response_model=SlaPolicyOut)
++def update_policy(
++    priority: TicketPriority,
++    payload: SlaPolicyUpdate,
++    admin: User = Depends(require_admin),
++    db: Session = Depends(get_db),
++):
++    policy = db.scalar(select(SlaPolicy).where(SlaPolicy.priority == priority))
++    if policy is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++
++    before = snapshot(policy, *FIELDS)
++    policy.first_response_minutes = payload.first_response_minutes
++    policy.resolution_minutes = payload.resolution_minutes
++    changes = diff(before, snapshot(policy, *FIELDS))
++    if changes:
++        record(
++            db,
++            "sla_policy.updated",
++            policy,
++            actor=admin,
++            details={"priority": priority.value, **changes},
++        )
++    db.commit()
++    db.refresh(policy)
++    return policy
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index 263b70fe6de81bffb4b412b6fc3dff86833a92d7..9ba707c5b31b57c4b1164fbd8d0506a505b2742c 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -167,3 +167,26 @@ class AuditEventPage(BaseModel):
+     total: int
+     limit: int
+     offset: int
++
++
++MAX_SLA_MINUTES = 60 * 24 * 90
++
++
++class SlaPolicyOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    priority: TicketPriority
++    first_response_minutes: int
++    resolution_minutes: int
++    updated_at: datetime
++
++
++class SlaPolicyUpdate(BaseModel):
++    first_response_minutes: int = Field(ge=1, le=MAX_SLA_MINUTES)
++    resolution_minutes: int = Field(ge=1, le=MAX_SLA_MINUTES)
++
++    @model_validator(mode="after")
++    def _check_order(self) -> "SlaPolicyUpdate":
++        if self.resolution_minutes < self.first_response_minutes:
++            raise ValueError("resolution target cannot be shorter than first response target")
++        return self
+diff --git a/ticketing/sla.py b/ticketing/sla.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbc1922cf277685993d40bde2c233ddb71781425
+--- /dev/null
++++ b/ticketing/sla.py
+@@ -0,0 +1,24 @@
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from ticketing.models import SlaPolicy, TicketPriority
++
++DEFAULT_TARGETS = {
++    TicketPriority.URGENT: (60, 4 * 60),
++    TicketPriority.HIGH: (4 * 60, 24 * 60),
++    TicketPriority.NORMAL: (8 * 60, 3 * 24 * 60),
++    TicketPriority.LOW: (24 * 60, 5 * 24 * 60),
++}
++
++
++def ensure_default_policies(db: Session) -> None:
++    existing = set(db.scalars(select(SlaPolicy.priority)))
++    for priority, (first_response, resolution) in DEFAULT_TARGETS.items():
++        if priority not in existing:
++            db.add(
++                SlaPolicy(
++                    priority=priority,
++                    first_response_minutes=first_response,
++                    resolution_minutes=resolution,
++                )
++            )

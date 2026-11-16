@@ -1,0 +1,539 @@
+diff --git a/migrations/versions/0009_ticket_watchers.py b/migrations/versions/0009_ticket_watchers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..64aa179390c9b81d24d12962a490b4c866bbcffb
+--- /dev/null
++++ b/migrations/versions/0009_ticket_watchers.py
+@@ -0,0 +1,58 @@
++"""ticket watchers
++
++Revision ID: 0009
++Revises: 0008
++Create Date: 2026-08-12
++
++"""
++
++from datetime import datetime, timezone
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0009"
++down_revision = "0008"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "ticket_watchers",
++        sa.Column(
++            "ticket_id",
++            sa.Integer(),
++            sa.ForeignKey("tickets.id", ondelete="CASCADE"),
++            primary_key=True,
++        ),
++        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id"), primary_key=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++    )
++    op.create_index("ix_ticket_watchers_user_id", "ticket_watchers", ["user_id"])
++
++    conn = op.get_bind()
++    now = datetime.now(timezone.utc)
++    rows = conn.execute(sa.text("SELECT id, requester_id, assignee_id FROM tickets")).all()
++    watchers = {
++        (ticket_id, user_id)
++        for ticket_id, requester_id, assignee_id in rows
++        for user_id in (requester_id, assignee_id)
++        if user_id is not None
++    }
++    if watchers:
++        table = sa.table(
++            "ticket_watchers",
++            sa.column("ticket_id", sa.Integer()),
++            sa.column("user_id", sa.Integer()),
++            sa.column("created_at", sa.DateTime(timezone=True)),
++        )
++        op.bulk_insert(
++            table,
++            [{"ticket_id": t, "user_id": u, "created_at": now} for t, u in sorted(watchers)],
++        )
++
++
++def downgrade() -> None:
++    op.drop_index("ix_ticket_watchers_user_id", table_name="ticket_watchers")
++    op.drop_table("ticket_watchers")
+diff --git a/tests/test_watchers.py b/tests/test_watchers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1837e29e87d2a5174b10c3b7a5f2902785f06bd
+--- /dev/null
++++ b/tests/test_watchers.py
+@@ -0,0 +1,213 @@
++from pathlib import Path
++
++from alembic import command
++from alembic.config import Config
++from sqlalchemy import create_engine, text
++
++from ticketing.models import Role
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def watcher_ids(client, headers, ticket_id):
++    resp = client.get(f"/api/v1/tickets/{ticket_id}/watchers", headers=headers)
++    assert resp.status_code == 200, resp.text
++    return {w["user_id"] for w in resp.json()}
++
++
++def test_requester_watches_new_ticket(client, desk, login):
++    headers = login(desk["customer"])
++    ticket = client.post(
++        "/api/v1/tickets", headers=headers, json={"subject": "Login loop", "body": "..."}
++    ).json()
++
++    assert watcher_ids(client, headers, ticket["id"]) == {desk["customer"].id}
++
++
++def test_agent_creating_for_customer_watches_too(client, desk, login):
++    agent = login(desk["agent"])
++    ticket = client.post(
++        "/api/v1/tickets",
++        headers=agent,
++        json={
++            "subject": "Phoned in",
++            "body": "...",
++            "organization_id": desk["org"].id,
++            "requester_id": desk["customer"].id,
++        },
++    ).json()
++
++    assert watcher_ids(client, agent, ticket["id"]) == {desk["customer"].id, desk["agent"].id}
++
++
++def test_assignee_and_replying_staff_become_watchers(client, desk, login, make_ticket, make_user):
++    ticket = make_ticket(desk["customer"])
++    other_agent = make_user(role=Role.AGENT)
++    agent = login(desk["agent"])
++
++    client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=agent, json={"assignee_id": other_agent.id}
++    )
++    client.post(f"/api/v1/tickets/{ticket.id}/comments", headers=agent, json={"body": "hi"})
++    client.post(
++        f"/api/v1/tickets/{ticket.id}/comments",
++        headers=login(desk["colleague"]),
++        json={"body": "me too"},
++    )
++
++    assert watcher_ids(client, agent, ticket.id) == {other_agent.id, desk["agent"].id}
++
++
++def test_customer_adds_colleague_but_not_outsider_or_staff(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    headers = login(desk["customer"])
++    url = f"/api/v1/tickets/{ticket.id}/watchers"
++
++    added = client.post(url, headers=headers, json={"user_id": desk["colleague"].id})
++    again = client.post(url, headers=headers, json={"user_id": desk["colleague"].id})
++    outsider = client.post(url, headers=headers, json={"user_id": desk["outsider"].id})
++    staff = client.post(url, headers=headers, json={"user_id": desk["agent"].id})
++
++    assert added.status_code == 201
++    assert again.status_code == 200
++    assert outsider.status_code == 422
++    assert staff.status_code == 403
++
++
++def test_staff_cannot_add_customer_from_another_org(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = client.post(
++        f"/api/v1/tickets/{ticket.id}/watchers",
++        headers=login(desk["agent"]),
++        json={"user_id": desk["outsider"].id},
++    )
++
++    assert resp.status_code == 422
++
++
++def test_inactive_or_unknown_user_cannot_watch(client, desk, login, make_ticket, make_user):
++    ticket = make_ticket(desk["customer"])
++    gone = make_user(role=Role.AGENT, is_active=False)
++    agent = login(desk["agent"])
++    url = f"/api/v1/tickets/{ticket.id}/watchers"
++
++    assert client.post(url, headers=agent, json={"user_id": gone.id}).status_code == 422
++    assert client.post(url, headers=agent, json={"user_id": 9999}).status_code == 422
++
++
++def test_customers_do_not_see_staff_watchers(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    agent = login(desk["agent"])
++    client.post(
++        f"/api/v1/tickets/{ticket.id}/watchers", headers=agent, json={"user_id": desk["agent"].id}
++    )
++    client.post(
++        f"/api/v1/tickets/{ticket.id}/watchers",
++        headers=agent,
++        json={"user_id": desk["customer"].id},
++    )
++
++    customer_view = client.get(
++        f"/api/v1/tickets/{ticket.id}/watchers", headers=login(desk["customer"])
++    ).json()
++
++    assert [w["user_id"] for w in customer_view] == [desk["customer"].id]
++    assert customer_view[0]["is_staff"] is False
++
++
++def test_outsider_cannot_see_or_join(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    headers = login(desk["outsider"])
++    url = f"/api/v1/tickets/{ticket.id}/watchers"
++
++    assert client.get(url, headers=headers).status_code == 404
++    assert (
++        client.post(url, headers=headers, json={"user_id": desk["outsider"].id}).status_code == 404
++    )
++
++
++def test_unwatch_rules(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    agent = login(desk["agent"])
++    url = f"/api/v1/tickets/{ticket.id}/watchers"
++    for member in ("customer", "colleague"):
++        client.post(url, headers=agent, json={"user_id": desk[member].id})
++    customer = login(desk["customer"])
++
++    assert client.delete(f"{url}/{desk['colleague'].id}", headers=customer).status_code == 403
++    assert client.delete(f"{url}/{desk['customer'].id}", headers=customer).status_code == 204
++    assert client.delete(f"{url}/{desk['customer'].id}", headers=customer).status_code == 404
++    assert client.delete(f"{url}/{desk['colleague'].id}", headers=agent).status_code == 204
++
++
++def test_watching_filter(client, desk, login, make_ticket):
++    watched = make_ticket(desk["customer"], subject="watched")
++    make_ticket(desk["customer"], subject="not watched")
++    agent = login(desk["agent"])
++    client.post(
++        f"/api/v1/tickets/{watched.id}/watchers", headers=agent, json={"user_id": desk["agent"].id}
++    )
++
++    mine = client.get("/api/v1/tickets?watching=true", headers=agent).json()
++    others = client.get("/api/v1/tickets?watching=false", headers=agent).json()
++
++    assert [t["subject"] for t in mine["items"]] == ["watched"]
++    assert [t["subject"] for t in others["items"]] == ["not watched"]
++
++
++def test_explicit_watch_changes_are_audited(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    agent = login(desk["agent"])
++    url = f"/api/v1/tickets/{ticket.id}/watchers"
++    client.post(url, headers=agent, json={"user_id": desk["colleague"].id})
++    client.delete(f"{url}/{desk['colleague'].id}", headers=agent)
++
++    actions = [
++        h["action"]
++        for h in client.get(f"/api/v1/tickets/{ticket.id}/history", headers=agent).json()
++    ]
++
++    assert actions == ["ticket.watcher_added", "ticket.watcher_removed"]
++
++
++def test_migration_backfills_requesters_and_assignees(tmp_path):
++    url = f"sqlite:///{tmp_path / 'backfill.db'}"
++    cfg = Config(str(ROOT / "alembic.ini"))
++    cfg.set_main_option("script_location", str(ROOT / "migrations"))
++    cfg.set_main_option("sqlalchemy.url", url)
++    command.upgrade(cfg, "0006")
++
++    engine = create_engine(url)
++    with engine.begin() as conn:
++        conn.execute(text("INSERT INTO organizations VALUES (1, 'Acme', 'basic', '2026-01-01')"))
++        for uid, role in ((1, "customer"), (2, "agent")):
++            conn.execute(
++                text(
++                    "INSERT INTO users (id, organization_id, email, display_name, role, "
++                    "password_hash, is_active, created_at) "
++                    "VALUES (:id, :org, :email, 'U', :role, 'x', 1, '2026-01-01')"
++                ),
++                {
++                    "id": uid,
++                    "org": 1 if role == "customer" else None,
++                    "email": f"{uid}@x.io",
++                    "role": role,
++                },
++            )
++        for tid, assignee in ((1, None), (2, 2)):
++            conn.execute(
++                text(
++                    "INSERT INTO tickets (id, organization_id, requester_id, assignee_id, subject, "
++                    "body, status, priority, created_at, updated_at) "
++                    "VALUES (:id, 1, 1, :assignee, 's', 'b', 'open', 'normal', "
++                    "'2026-01-01', '2026-01-01')"
++                ),
++                {"id": tid, "assignee": assignee},
++            )
++
++    command.upgrade(cfg, "head")
++
++    with engine.connect() as conn:
++        rows = set(conn.execute(text("SELECT ticket_id, user_id FROM ticket_watchers")).all())
++    assert rows == {(1, 1), (2, 1), (2, 2)}
+diff --git a/ticketing/models.py b/ticketing/models.py
+index b20439204c96e1fbaa62f8cb083ed0b092cd4632..bd1c3dba0dd45b9cff1e736820afa658a53afa8c 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -124,6 +124,11 @@ class Ticket(Base):
+     comments: Mapped[list["Comment"]] = relationship(
+         back_populates="ticket", order_by=lambda: Comment.id, cascade="all, delete-orphan"
+     )
++    watchers: Mapped[list["TicketWatcher"]] = relationship(
++        back_populates="ticket",
++        order_by=lambda: TicketWatcher.created_at,
++        cascade="all, delete-orphan",
++    )
+ 
+ 
+ ticket_tags = Table(
+@@ -202,3 +207,16 @@ class Macro(Base):
+     updated_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, onupdate=utcnow
+     )
++
++
++class TicketWatcher(Base):
++    __tablename__ = "ticket_watchers"
++
++    ticket_id: Mapped[int] = mapped_column(
++        ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True
++    )
++    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True, index=True)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
++
++    ticket: Mapped[Ticket] = relationship(back_populates="watchers")
++    user: Mapped[User] = relationship(lazy="joined")
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index 91c9305e8eedef87867de6b96500530c8bfcac8d..e6bd23514cc0c5e613703af2657584c53ab00731 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -1,7 +1,7 @@
+ from datetime import datetime, timezone
+ 
+-from fastapi import APIRouter, Depends, HTTPException, Query, status
+-from sqlalchemy import func, select
++from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
++from sqlalchemy import exists, func, select
+ from sqlalchemy.orm import Session
+ 
+ from ticketing.audit import diff, record, snapshot
+@@ -18,6 +18,7 @@ from ticketing.models import (
+     Ticket,
+     TicketPriority,
+     TicketStatus,
++    TicketWatcher,
+     User,
+     ticket_tags,
+ )
+@@ -32,9 +33,13 @@ from ticketing.schemas import (
+     TicketPage,
+     TicketTagsUpdate,
+     TicketUpdate,
++    WatcherAdd,
++    WatcherOut,
+ )
+ from ticketing.ticket_ops import (
+     TRACKED_FIELDS,
++    add_watcher,
++    can_watch,
+     change_priority,
+     move_status,
+     post_comment,
+@@ -84,6 +89,9 @@ def create_ticket(
+     )
+     db.add(ticket)
+     record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
++    add_watcher(db, ticket, db.get(User, requester_id))
++    if is_staff(user):
++        add_watcher(db, ticket, user)
+     db.commit()
+     db.refresh(ticket)
+     return ticket
+@@ -96,6 +104,7 @@ def list_tickets(
+     assignee_id: int | None = None,
+     organization_id: int | None = None,
+     tag: str | None = None,
++    watching: bool | None = None,
+     limit: int = Query(default=25, ge=1, le=100),
+     offset: int = Query(default=0, ge=0),
+     user: User = Depends(get_current_user),
+@@ -118,6 +127,11 @@ def list_tickets(
+             .join(Tag, Tag.id == ticket_tags.c.tag_id)
+             .where(Tag.name == tag)
+         )
++    if watching is not None:
++        watched = exists().where(
++            TicketWatcher.ticket_id == Ticket.id, TicketWatcher.user_id == user.id
++        )
++        stmt = stmt.where(watched if watching else ~watched)
+ 
+     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+     items = db.scalars(
+@@ -175,6 +189,8 @@ def update_ticket(
+                     detail="Tickets can only be assigned to active staff",
+                 )
+         ticket.assignee_id = assignee_id
++        if assignee_id is not None:
++            add_watcher(db, ticket, assignee)
+     if changes.get("subject") is not None:
+         ticket.subject = changes["subject"].strip()
+     if changes.get("priority") is not None:
+@@ -267,3 +283,59 @@ def apply_macro_to_ticket(
+     db.commit()
+     db.refresh(ticket)
+     return MacroApplied(ticket=ticket, comment=comment)
++
++
++def _visible_watchers(ticket: Ticket, viewer: User) -> list[TicketWatcher]:
++    if is_staff(viewer):
++        return list(ticket.watchers)
++    return [w for w in ticket.watchers if not is_staff(w.user)]
++
++
++@router.get("/{ticket_id}/watchers", response_model=list[WatcherOut])
++def list_watchers(
++    ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
++):
++    return _visible_watchers(load_ticket(db, ticket_id, user), user)
++
++
++@router.post("/{ticket_id}/watchers", response_model=list[WatcherOut])
++def add_ticket_watcher(
++    ticket_id: int,
++    payload: WatcherAdd,
++    response: Response,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    ticket = load_ticket(db, ticket_id, user)
++    target = db.get(User, payload.user_id)
++    if target is None or not can_watch(ticket, target):
++        raise HTTPException(
++            status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This user cannot watch the ticket"
++        )
++    if not is_staff(user) and is_staff(target):
++        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
++
++    if add_watcher(db, ticket, target):
++        record(db, "ticket.watcher_added", ticket, actor=user, details={"user_id": target.id})
++        response.status_code = status.HTTP_201_CREATED
++    db.commit()
++    db.refresh(ticket)
++    return _visible_watchers(ticket, user)
++
++
++@router.delete("/{ticket_id}/watchers/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
++def remove_ticket_watcher(
++    ticket_id: int,
++    user_id: int,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++) -> None:
++    ticket = load_ticket(db, ticket_id, user)
++    if not is_staff(user) and user_id != user.id:
++        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="You can only unwatch yourself")
++    watcher = db.get(TicketWatcher, (ticket.id, user_id))
++    if watcher is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not watching")
++    db.delete(watcher)
++    record(db, "ticket.watcher_removed", ticket, actor=user, details={"user_id": user_id})
++    db.commit()
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index b8214a42338e1d2aa3d3458c618faf95b909afa1..fdb5a4424c23305a413d105277bd3bab9ffe138a 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -258,3 +258,29 @@ class MacroOut(BaseModel):
+ class MacroApplied(BaseModel):
+     ticket: TicketOut
+     comment: CommentOut | None
++
++
++class WatcherAdd(BaseModel):
++    user_id: int
++
++
++class WatcherOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    user_id: int
++    display_name: str
++    is_staff: bool
++    created_at: datetime
++
++    @model_validator(mode="before")
++    @classmethod
++    def _flatten_user(cls, value):
++        user = getattr(value, "user", None)
++        if user is None:
++            return value
++        return {
++            "user_id": value.user_id,
++            "display_name": user.display_name,
++            "is_staff": user.role != Role.CUSTOMER,
++            "created_at": value.created_at,
++        }
+diff --git a/ticketing/ticket_ops.py b/ticketing/ticket_ops.py
+index 4b51d2d96895c92d57e76a57e39cfccc6732e696..e5423ca6f31b4a36f2eedf9dbfe86532e60bf4f9 100644
+--- a/ticketing/ticket_ops.py
++++ b/ticketing/ticket_ops.py
+@@ -5,7 +5,16 @@ from sqlalchemy import select
+ from sqlalchemy.orm import Session
+ 
+ from ticketing.audit import record
+-from ticketing.models import Comment, Tag, Ticket, TicketPriority, TicketStatus, User
++from ticketing.models import (
++    Comment,
++    Role,
++    Tag,
++    Ticket,
++    TicketPriority,
++    TicketStatus,
++    TicketWatcher,
++    User,
++)
+ from ticketing.permissions import is_staff
+ 
+ STAFF_TRANSITIONS = {
+@@ -50,6 +59,22 @@ def resolve_tags(db: Session, names: list[str]) -> list[Tag]:
+     return list(tags)
+ 
+ 
++def add_watcher(db: Session, ticket: Ticket, user: User) -> bool:
++    if db.get(TicketWatcher, (ticket.id, user.id)) is not None:
++        return False
++    db.add(TicketWatcher(ticket_id=ticket.id, user_id=user.id))
++    db.flush()
++    return True
++
++
++def can_watch(ticket: Ticket, user: User) -> bool:
++    if not user.is_active:
++        return False
++    if is_staff(user):
++        return True
++    return user.role == Role.CUSTOMER and user.organization_id == ticket.organization_id
++
++
+ def post_comment(
+     db: Session, ticket: Ticket, author: User, body: str, *, is_internal: bool
+ ) -> Comment:
+@@ -60,6 +85,8 @@ def post_comment(
+     comment = Comment(ticket_id=ticket.id, author_id=author.id, body=body, is_internal=is_internal)
+     db.add(comment)
+     record(db, "comment.created", comment, actor=author, details={"ticket_id": ticket.id})
++    if staff:
++        add_watcher(db, ticket, author)
+ 
+     previous_status = ticket.status
+     now = datetime.now(timezone.utc)

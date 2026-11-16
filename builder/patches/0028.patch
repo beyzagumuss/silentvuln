@@ -1,0 +1,548 @@
+diff --git a/docs/decisions/0005-store-sla-due-dates.md b/docs/decisions/0005-store-sla-due-dates.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..a36be5c2a50bdb65b2ac1327c1379dba5c8720b1
+--- /dev/null
++++ b/docs/decisions/0005-store-sla-due-dates.md
+@@ -0,0 +1,27 @@
++# 0005. Store SLA due dates on the ticket
++
++- Status: Accepted
++- Date: 2026-08-18
++- Author: Daniel Kovač
++
++## Context
++
++SLA due dates were computed when a ticket was serialized: created_at plus the current
++policy for its priority. That was enough to display them, but:
++
++- `?overdue=true` cannot be expressed in SQL without joining the policies and doing date
++  arithmetic, which differs between SQLite and Postgres.
++- Editing a policy silently moved the deadline of every open ticket, including ones that
++  were already late.
++
++## Decision
++
++Store `first_response_due_at` and `resolution_due_at` on the ticket, computed at creation
++and when the priority changes. Also store `first_responded_at` and `resolved_at`.
++Migration `0010` backfills them from the current policies and the comment history.
++
++## Consequences
++
++Policy changes only affect new tickets (support leads prefer this). Priority changes
++recompute from the original creation time, not from the change. Overdue filtering is a
++plain indexed comparison.
+diff --git a/docs/decisions/README.md b/docs/decisions/README.md
+index 480f12794c925e9adce8ebe7994157290ad96849..e053ac457ef6de0f26335e32dda275f7e15e7a2f 100644
+--- a/docs/decisions/README.md
++++ b/docs/decisions/README.md
+@@ -10,3 +10,4 @@ their status updated.
+ | [0002](0002-paginated-list-responses.md) | Paginated list responses | Accepted |
+ | [0003](0003-tags-in-their-own-table.md) | Tags in their own table | Accepted |
+ | [0004](0004-drop-the-new-status.md) | Drop the `new` ticket status | Accepted |
++| [0005](0005-store-sla-due-dates.md) | Store SLA due dates on the ticket | Accepted |
+diff --git a/migrations/versions/0010_sla_due_dates.py b/migrations/versions/0010_sla_due_dates.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..30e0f3aa55b976927e6f741efd452f1c6af6bac5
+--- /dev/null
++++ b/migrations/versions/0010_sla_due_dates.py
+@@ -0,0 +1,88 @@
++"""store SLA due dates on tickets
++
++Revision ID: 0010
++Revises: 0009
++Create Date: 2026-08-19
++
++"""
++
++from datetime import datetime, timedelta, timezone
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0010"
++down_revision = "0009"
++branch_labels = None
++depends_on = None
++
++
++def _as_utc(value):
++    if value is None:
++        return None
++    if isinstance(value, str):
++        value = datetime.fromisoformat(value)
++    if value.tzinfo is None:
++        return value.replace(tzinfo=timezone.utc)
++    return value.astimezone(timezone.utc)
++
++
++def upgrade() -> None:
++    with op.batch_alter_table("tickets") as batch:
++        batch.add_column(sa.Column("first_response_due_at", sa.DateTime(timezone=True)))
++        batch.add_column(sa.Column("resolution_due_at", sa.DateTime(timezone=True)))
++        batch.add_column(sa.Column("first_responded_at", sa.DateTime(timezone=True)))
++        batch.add_column(sa.Column("resolved_at", sa.DateTime(timezone=True)))
++
++    # Backfill with the same numbers the API used to compute on the fly.
++    conn = op.get_bind()
++    policies = {
++        priority: (first_response, resolution)
++        for priority, first_response, resolution in conn.execute(
++            sa.text("SELECT priority, first_response_minutes, resolution_minutes FROM sla_policies")
++        )
++    }
++    first_replies = dict(
++        conn.execute(
++            sa.text(
++                "SELECT c.ticket_id, MIN(c.created_at) FROM comments c "
++                "JOIN users u ON u.id = c.author_id "
++                "WHERE c.is_internal = 0 AND u.role IN ('agent', 'admin') "
++                "GROUP BY c.ticket_id"
++            )
++        ).all()
++    )
++    tickets = conn.execute(
++        sa.text("SELECT id, priority, status, created_at, updated_at FROM tickets")
++    ).all()
++    update = sa.text(
++        "UPDATE tickets SET first_response_due_at = :fr_due, "
++        "resolution_due_at = :res_due, first_responded_at = :responded, "
++        "resolved_at = :resolved WHERE id = :id"
++    ).bindparams(
++        *(
++            sa.bindparam(name, type_=sa.DateTime(timezone=True))
++            for name in ("fr_due", "res_due", "responded", "resolved")
++        )
++    )
++    for ticket_id, priority, status, created_at, updated_at in tickets:
++        created = _as_utc(created_at)
++        targets = policies.get(priority)
++        conn.execute(
++            update,
++            {
++                "id": ticket_id,
++                "fr_due": created + timedelta(minutes=targets[0]) if targets else None,
++                "res_due": created + timedelta(minutes=targets[1]) if targets else None,
++                "responded": _as_utc(first_replies.get(ticket_id)),
++                "resolved": _as_utc(updated_at) if status in ("resolved", "closed") else None,
++            },
++        )
++
++
++def downgrade() -> None:
++    with op.batch_alter_table("tickets") as batch:
++        batch.drop_column("resolved_at")
++        batch.drop_column("first_responded_at")
++        batch.drop_column("resolution_due_at")
++        batch.drop_column("first_response_due_at")
+diff --git a/tests/test_macros.py b/tests/test_macros.py
+index 58b63256cb2b67cf91c819731765fef9c0fa4bd4..ada4a49454b0ab9b457a46fc7280ddfd9a77bdb7 100644
+--- a/tests/test_macros.py
++++ b/tests/test_macros.py
+@@ -101,6 +101,7 @@ def test_apply_macro_runs_all_actions(client, desk, login, make_ticket, make_mac
+     assert body["ticket"]["status"] == "pending"
+     assert body["ticket"]["priority"] == "high"
+     assert body["ticket"]["tags"] == ["mobile", "needs-info"]
++    assert body["ticket"]["first_responded_at"] is not None
+ 
+ 
+ def test_explicit_status_wins_over_reply_transition(client, desk, login, make_ticket, make_macro):
+@@ -110,6 +111,7 @@ def test_explicit_status_wins_over_reply_transition(client, desk, login, make_ti
+     body = apply(client, login(desk["agent"]), ticket, macro).json()
+ 
+     assert body["ticket"]["status"] == "resolved"
++    assert body["ticket"]["resolved_at"] is not None
+ 
+ 
+ def test_internal_macro_comment_hidden_from_customer(client, desk, login, make_ticket, make_macro):
+diff --git a/tests/test_sla.py b/tests/test_sla.py
+index b04d743096de119922a7f70f65bfc5e24618de5d..4977a41c21b53710170d4d7cf5fde5978d4141ff 100644
+--- a/tests/test_sla.py
++++ b/tests/test_sla.py
+@@ -1,6 +1,154 @@
++from datetime import datetime, timedelta, timezone
++
+ from sqlalchemy import select
+ 
+-from ticketing.models import SlaPolicy, TicketPriority
++from ticketing.models import SlaPolicy, Ticket, TicketPriority, TicketStatus
++from ticketing.sla import DEFAULT_TARGETS
++
++
++def parse(value):
++    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
++
++
++def open_ticket(client, headers, priority="normal"):
++    return client.post(
++        "/api/v1/tickets",
++        headers=headers,
++        json={"subject": "Sync broken", "body": "Calendar sync stopped.", "priority": priority},
++    ).json()
++
++
++def test_new_ticket_gets_due_dates_from_policy(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]), priority="urgent")
++
++    created = parse(ticket["created_at"])
++    first_response, resolution = DEFAULT_TARGETS[TicketPriority.URGENT]
++    assert parse(ticket["first_response_due_at"]) - created == timedelta(minutes=first_response)
++    assert parse(ticket["resolution_due_at"]) - created == timedelta(minutes=resolution)
++    assert ticket["first_responded_at"] is None and ticket["resolved_at"] is None
++
++
++def test_priority_change_recalculates_from_creation_time(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]), priority="low")
++
++    updated = client.patch(
++        f"/api/v1/tickets/{ticket['id']}", headers=login(desk["agent"]), json={"priority": "high"}
++    ).json()
++
++    created = parse(updated["created_at"])
++    first_response, _ = DEFAULT_TARGETS[TicketPriority.HIGH]
++    assert parse(updated["first_response_due_at"]) - created == timedelta(minutes=first_response)
++
++
++def test_first_public_staff_reply_counts_as_response(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]))
++    agent = login(desk["agent"])
++    url = f"/api/v1/tickets/{ticket['id']}"
++
++    client.post(f"{url}/comments", headers=agent, json={"body": "note", "is_internal": True})
++    assert client.get(url, headers=agent).json()["first_responded_at"] is None
++
++    client.post(f"{url}/comments", headers=agent, json={"body": "Looking into it"})
++    first = client.get(url, headers=agent).json()["first_responded_at"]
++    assert first is not None
++
++    client.post(f"{url}/comments", headers=login(desk["customer"]), json={"body": "thanks"})
++    client.post(f"{url}/comments", headers=agent, json={"body": "Fixed now"})
++    assert client.get(url, headers=agent).json()["first_responded_at"] == first
++
++
++def test_customer_reply_is_not_a_first_response(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]))
++    url = f"/api/v1/tickets/{ticket['id']}"
++
++    client.post(f"{url}/comments", headers=login(desk["colleague"]), json={"body": "+1"})
++
++    assert client.get(url, headers=login(desk["agent"])).json()["first_responded_at"] is None
++
++
++def test_resolution_time_set_and_cleared_on_reopen(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]))
++    agent = login(desk["agent"])
++    url = f"/api/v1/tickets/{ticket['id']}"
++
++    resolved = client.patch(url, headers=agent, json={"status": "resolved"}).json()
++    assert resolved["resolved_at"] is not None
++
++    closed = client.patch(url, headers=agent, json={"status": "closed"}).json()
++    assert closed["resolved_at"] == resolved["resolved_at"]
++
++    reopened = client.patch(url, headers=agent, json={"status": "open"}).json()
++    assert reopened["resolved_at"] is None
++
++
++def test_customer_reply_on_resolved_ticket_clears_resolution(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]))
++    url = f"/api/v1/tickets/{ticket['id']}"
++    client.patch(url, headers=login(desk["agent"]), json={"status": "resolved"})
++
++    client.post(f"{url}/comments", headers=login(desk["customer"]), json={"body": "still broken"})
++
++    body = client.get(url, headers=login(desk["agent"])).json()
++    assert body["status"] == "open" and body["resolved_at"] is None
++
++
++def test_customer_close_sets_resolution_time(client, desk, login):
++    ticket = open_ticket(client, login(desk["customer"]))
++
++    closed = client.patch(
++        f"/api/v1/tickets/{ticket['id']}",
++        headers=login(desk["customer"]),
++        json={"status": "closed"},
++    ).json()
++
++    assert closed["resolved_at"] is not None
++
++
++def test_overdue_filter(client, desk, login, make_ticket, db):
++    now = datetime.now(timezone.utc)
++    missed_response = make_ticket(
++        desk["customer"],
++        first_response_due_at=now - timedelta(hours=1),
++        resolution_due_at=now + timedelta(days=1),
++    )
++    answered = make_ticket(
++        desk["customer"],
++        first_response_due_at=now - timedelta(hours=1),
++        first_responded_at=now - timedelta(hours=2),
++        resolution_due_at=now + timedelta(days=1),
++    )
++    missed_resolution = make_ticket(
++        desk["customer"],
++        first_responded_at=now - timedelta(hours=2),
++        resolution_due_at=now - timedelta(minutes=5),
++    )
++    make_ticket(
++        desk["customer"],
++        status=TicketStatus.RESOLVED,
++        resolution_due_at=now - timedelta(days=1),
++    )
++    on_track = make_ticket(
++        desk["customer"],
++        first_response_due_at=now + timedelta(hours=1),
++        resolution_due_at=now + timedelta(days=1),
++    )
++    headers = login(desk["agent"])
++
++    overdue = client.get("/api/v1/tickets?overdue=true", headers=headers).json()
++    not_overdue = client.get("/api/v1/tickets?overdue=false", headers=headers).json()
++
++    assert {t["id"] for t in overdue["items"]} == {missed_response.id, missed_resolution.id}
++    assert {answered.id, on_track.id} <= {t["id"] for t in not_overdue["items"]}
++    assert overdue["total"] + not_overdue["total"] == 5
++
++
++def test_customers_only_see_their_own_overdue_tickets(client, desk, login, make_ticket):
++    past = datetime.now(timezone.utc) - timedelta(hours=1)
++    make_ticket(desk["outsider"], first_response_due_at=past)
++
++    resp = client.get("/api/v1/tickets?overdue=true", headers=login(desk["customer"]))
++
++    assert resp.json()["total"] == 0
+ 
+ 
+ def test_staff_list_policies_in_priority_order(client, desk, login):
+@@ -10,7 +158,7 @@ def test_staff_list_policies_in_priority_order(client, desk, login):
+     assert client.get("/api/v1/sla-policies", headers=login(desk["customer"])).status_code == 403
+ 
+ 
+-def test_admin_updates_policy(client, desk, login, db):
++def test_admin_updates_policy_and_it_applies_to_new_tickets(client, desk, login, db):
+     admin = login(desk["admin"])
+ 
+     resp = client.put(
+@@ -18,14 +166,30 @@ def test_admin_updates_policy(client, desk, login, db):
+         headers=admin,
+         json={"first_response_minutes": 30, "resolution_minutes": 600},
+     )
++    ticket = open_ticket(client, login(desk["customer"]))
+ 
+     assert resp.status_code == 200
++    created = parse(ticket["created_at"])
++    assert parse(ticket["first_response_due_at"]) - created == timedelta(minutes=30)
+     db.expire_all()
+     policy = db.scalar(select(SlaPolicy).where(SlaPolicy.priority == TicketPriority.NORMAL))
+-    assert policy.first_response_minutes == 30
+     assert policy.resolution_minutes == 600
+ 
+ 
++def test_policy_update_does_not_move_existing_tickets(client, desk, login, db):
++    ticket = open_ticket(client, login(desk["customer"]))
++
++    client.put(
++        "/api/v1/sla-policies/normal",
++        headers=login(desk["admin"]),
++        json={"first_response_minutes": 5, "resolution_minutes": 10},
++    )
++
++    db.expire_all()
++    stored = db.get(Ticket, ticket["id"])
++    assert stored.first_response_due_at.isoformat()[:19] == ticket["first_response_due_at"][:19]
++
++
+ def test_policy_validation_and_permissions(client, desk, login):
+     admin = login(desk["admin"])
+ 
+diff --git a/ticketing/models.py b/ticketing/models.py
+index bd1c3dba0dd45b9cff1e736820afa658a53afa8c..71aedd97f5fd466decb8fcffc6cc19575c6e9204 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -114,6 +114,10 @@ class Ticket(Base):
+     updated_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, onupdate=utcnow
+     )
++    first_response_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
++    resolution_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
++    first_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
++    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+ 
+     organization: Mapped[Organization] = relationship()
+     requester: Mapped[User] = relationship(foreign_keys=[requester_id])
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index e6bd23514cc0c5e613703af2657584c53ab00731..d86b76529cbe402a64611620069231841710e98e 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -36,6 +36,7 @@ from ticketing.schemas import (
+     WatcherAdd,
+     WatcherOut,
+ )
++from ticketing.sla import apply_targets, overdue_clause, sync_resolution
+ from ticketing.ticket_ops import (
+     TRACKED_FIELDS,
+     add_watcher,
+@@ -80,13 +81,17 @@ def create_ticket(
+             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
+         organization_id, requester_id = user.organization_id, user.id
+ 
++    now = datetime.now(timezone.utc)
+     ticket = Ticket(
+         organization_id=organization_id,
+         requester_id=requester_id,
+         subject=payload.subject.strip(),
+         body=payload.body,
+         priority=payload.priority,
++        created_at=now,
++        updated_at=now,
+     )
++    apply_targets(db, ticket)
+     db.add(ticket)
+     record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
+     add_watcher(db, ticket, db.get(User, requester_id))
+@@ -104,6 +109,7 @@ def list_tickets(
+     assignee_id: int | None = None,
+     organization_id: int | None = None,
+     tag: str | None = None,
++    overdue: bool | None = None,
+     watching: bool | None = None,
+     limit: int = Query(default=25, ge=1, le=100),
+     offset: int = Query(default=0, ge=0),
+@@ -127,6 +133,9 @@ def list_tickets(
+             .join(Tag, Tag.id == ticket_tags.c.tag_id)
+             .where(Tag.name == tag)
+         )
++    if overdue is not None:
++        clause = overdue_clause(datetime.now(timezone.utc))
++        stmt = stmt.where(clause if overdue else ~clause)
+     if watching is not None:
+         watched = exists().where(
+             TicketWatcher.ticket_id == Ticket.id, TicketWatcher.user_id == user.id
+@@ -166,6 +175,7 @@ def update_ticket(
+         if ticket.status == TicketStatus.CLOSED:
+             raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
+         ticket.status = TicketStatus.CLOSED
++        sync_resolution(ticket, datetime.now(timezone.utc))
+         touch(ticket)
+         record(
+             db,
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index fdb5a4424c23305a413d105277bd3bab9ffe138a..8760eb52f5a107d09e8377fadca40803f08c5b12 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -128,6 +128,10 @@ class TicketOut(BaseModel):
+     tags: list[str]
+     created_at: datetime
+     updated_at: datetime
++    first_response_due_at: datetime | None
++    resolution_due_at: datetime | None
++    first_responded_at: datetime | None
++    resolved_at: datetime | None
+ 
+     @field_validator("tags", mode="before")
+     @classmethod
+diff --git a/ticketing/sla.py b/ticketing/sla.py
+index dbc1922cf277685993d40bde2c233ddb71781425..9c32786b747c4ce4a2cb9a3e337ca9f0d798e66d 100644
+--- a/ticketing/sla.py
++++ b/ticketing/sla.py
+@@ -1,7 +1,10 @@
+-from sqlalchemy import select
++from datetime import datetime, timedelta
++
++from sqlalchemy import and_, or_, select
+ from sqlalchemy.orm import Session
++from sqlalchemy.sql.elements import ColumnElement
+ 
+-from ticketing.models import SlaPolicy, TicketPriority
++from ticketing.models import SlaPolicy, Ticket, TicketPriority, TicketStatus, as_utc
+ 
+ DEFAULT_TARGETS = {
+     TicketPriority.URGENT: (60, 4 * 60),
+@@ -10,6 +13,9 @@ DEFAULT_TARGETS = {
+     TicketPriority.LOW: (24 * 60, 5 * 24 * 60),
+ }
+ 
++ACTIVE_STATUSES = (TicketStatus.OPEN, TicketStatus.PENDING)
++DONE_STATUSES = (TicketStatus.RESOLVED, TicketStatus.CLOSED)
++
+ 
+ def ensure_default_policies(db: Session) -> None:
+     existing = set(db.scalars(select(SlaPolicy.priority)))
+@@ -22,3 +28,36 @@ def ensure_default_policies(db: Session) -> None:
+                     resolution_minutes=resolution,
+                 )
+             )
++
++
++def apply_targets(db: Session, ticket: Ticket) -> None:
++    policy = db.scalar(select(SlaPolicy).where(SlaPolicy.priority == ticket.priority))
++    if policy is None:
++        ticket.first_response_due_at = None
++        ticket.resolution_due_at = None
++        return
++    opened = as_utc(ticket.created_at)
++    ticket.first_response_due_at = opened + timedelta(minutes=policy.first_response_minutes)
++    ticket.resolution_due_at = opened + timedelta(minutes=policy.resolution_minutes)
++
++
++def sync_resolution(ticket: Ticket, now: datetime) -> None:
++    if ticket.status in DONE_STATUSES:
++        if ticket.resolved_at is None:
++            ticket.resolved_at = now
++    else:
++        ticket.resolved_at = None
++
++
++def mark_first_response(ticket: Ticket, now: datetime) -> None:
++    if ticket.first_responded_at is None:
++        ticket.first_responded_at = now
++
++
++def overdue_clause(now: datetime) -> ColumnElement[bool]:
++    missed_response = and_(
++        Ticket.first_responded_at.is_(None),
++        Ticket.first_response_due_at < now,
++    )
++    missed_resolution = Ticket.resolution_due_at < now
++    return and_(Ticket.status.in_(ACTIVE_STATUSES), or_(missed_response, missed_resolution))
+diff --git a/ticketing/ticket_ops.py b/ticketing/ticket_ops.py
+index 980c371368bac2bb7d85820393d1505bc80df68c..9e1fa83797e94d767c1852f71993c6b631e7c095 100644
+--- a/ticketing/ticket_ops.py
++++ b/ticketing/ticket_ops.py
+@@ -17,6 +17,7 @@ from ticketing.models import (
+ )
+ from ticketing.notifications import notify_comment
+ from ticketing.permissions import is_staff
++from ticketing.sla import apply_targets, mark_first_response, sync_resolution
+ 
+ STAFF_TRANSITIONS = {
+     TicketStatus.OPEN: {TicketStatus.PENDING, TicketStatus.RESOLVED, TicketStatus.CLOSED},
+@@ -41,11 +42,13 @@ def move_status(ticket: Ticket, target: TicketStatus) -> None:
+             detail=f"Cannot move ticket from {ticket.status.value} to {target.value}",
+         )
+     ticket.status = target
++    sync_resolution(ticket, datetime.now(timezone.utc))
+ 
+ 
+ def change_priority(db: Session, ticket: Ticket, priority: TicketPriority) -> None:
+     if priority != ticket.priority:
+         ticket.priority = priority
++        apply_targets(db, ticket)
+ 
+ 
+ def resolve_tags(db: Session, names: list[str]) -> list[Tag]:
+@@ -92,11 +95,14 @@ def post_comment(
+     previous_status = ticket.status
+     now = datetime.now(timezone.utc)
+     if not is_internal:
++        if staff:
++            mark_first_response(ticket, now)
+         if staff and ticket.status == TicketStatus.OPEN:
+             ticket.status = TicketStatus.PENDING
+         elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
+             ticket.status = TicketStatus.OPEN
+     if ticket.status != previous_status:
++        sync_resolution(ticket, now)
+         record(
+             db,
+             "ticket.updated",

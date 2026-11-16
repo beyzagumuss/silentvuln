@@ -1,0 +1,19 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..7be2d2576634d23d3d5091bf7f6d1f2de3a16b66
+--- /dev/null
++++ b/CHANGELOG.md
+@@ -0,0 +1,13 @@
++# Changelog
++
++Notable changes to the API and its configuration. Dates are release dates.
++
++## [0.1.0] - 2026-07-03
++
++First internal release.
++
++### Added
++- Organizations, users (admin, agent, customer) and tickets.
++- Token login (`/auth/login`, `/auth/logout`, `/auth/me`) and `/auth/password`.
++- Public replies and internal notes on tickets.
++- `python -m ticketing.cli create-admin`.

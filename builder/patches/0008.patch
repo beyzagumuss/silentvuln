@@ -1,0 +1,292 @@
+diff --git a/migrations/versions/0003_comments.py b/migrations/versions/0003_comments.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..80a11f36fd598666f5603f838c943be9422386f8
+--- /dev/null
++++ b/migrations/versions/0003_comments.py
+@@ -0,0 +1,37 @@
++"""comments, free-form ticket tags
++
++Revision ID: 0003
++Revises: 0002
++Create Date: 2026-06-24
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0003"
++down_revision = "0002"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "comments",
++        sa.Column("id", sa.Integer(), primary_key=True),
++        sa.Column("ticket_id", sa.Integer(), sa.ForeignKey("tickets.id"), nullable=False),
++        sa.Column("author_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=False),
++        sa.Column("body", sa.Text(), nullable=False),
++        sa.Column("is_internal", sa.Boolean(), nullable=False),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++    )
++    op.create_index("ix_comments_ticket_id", "comments", ["ticket_id"])
++    with op.batch_alter_table("tickets") as batch:
++        batch.add_column(sa.Column("tags", sa.String(500), nullable=False, server_default=""))
++
++
++def downgrade() -> None:
++    with op.batch_alter_table("tickets") as batch:
++        batch.drop_column("tags")
++    op.drop_index("ix_comments_ticket_id", table_name="comments")
++    op.drop_table("comments")
+diff --git a/tests/test_comments.py b/tests/test_comments.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8eee8145613bcc61d91b15c2b99199e8bd769d4
+--- /dev/null
++++ b/tests/test_comments.py
+@@ -0,0 +1,79 @@
++from ticketing.models import TicketStatus
++
++
++def comment(client, headers, ticket, body="Any update?", **extra):
++    return client.post(
++        f"/api/v1/tickets/{ticket.id}/comments", headers=headers, json={"body": body, **extra}
++    )
++
++
++def test_staff_reply_moves_ticket_to_pending(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = comment(client, login(desk["agent"]), ticket, "Can you send a screenshot?")
++
++    assert resp.status_code == 201
++    assert resp.json()["author_id"] == desk["agent"].id
++    status = client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).json()[
++        "status"
++    ]
++    assert status == "pending"
++
++
++def test_customer_reply_reopens_pending_ticket(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"], status=TicketStatus.PENDING)
++
++    comment(client, login(desk["colleague"]), ticket, "Screenshot attached in the email.")
++
++    status = client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).json()[
++        "status"
++    ]
++    assert status == "open"
++
++
++def test_internal_notes_hidden_from_customers(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    agent = login(desk["agent"])
++    comment(client, agent, ticket, "Customer is on the legacy plan, escalate.", is_internal=True)
++    comment(client, agent, ticket, "Looking into it.")
++
++    staff_view = client.get(f"/api/v1/tickets/{ticket.id}/comments", headers=agent).json()
++    customer_view = client.get(
++        f"/api/v1/tickets/{ticket.id}/comments", headers=login(desk["customer"])
++    ).json()
++
++    assert len(staff_view) == 2
++    assert [c["body"] for c in customer_view] == ["Looking into it."]
++
++
++def test_internal_note_does_not_change_status(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    comment(client, login(desk["agent"]), ticket, "note to self", is_internal=True)
++
++    status = client.get(f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"])).json()[
++        "status"
++    ]
++    assert status == "new"
++
++
++def test_customer_cannot_post_internal_note(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = comment(client, login(desk["customer"]), ticket, "sneaky", is_internal=True)
++
++    assert resp.status_code == 403
++
++
++def test_outsider_cannot_read_or_comment(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++    headers = login(desk["outsider"])
++
++    assert client.get(f"/api/v1/tickets/{ticket.id}/comments", headers=headers).status_code == 404
++    assert comment(client, headers, ticket).status_code == 404
++
++
++def test_closed_ticket_rejects_comments(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"], status=TicketStatus.CLOSED)
++
++    assert comment(client, login(desk["customer"]), ticket).status_code == 409
+diff --git a/tests/test_tickets.py b/tests/test_tickets.py
+index 6fbbb95d059b74a9dd3eb28110b52dd0e5239545..f4d84d3383dc7287aaa01f74e0eab721107927bb 100644
+--- a/tests/test_tickets.py
++++ b/tests/test_tickets.py
+@@ -16,6 +16,7 @@ def test_customer_opens_ticket_for_own_org(client, desk, login):
+     assert body["organization_id"] == desk["org"].id
+     assert body["requester_id"] == desk["customer"].id
+     assert body["status"] == "new" and body["priority"] == "normal"
++    assert body["tags"] == []
+ 
+ 
+ def test_customer_cannot_open_ticket_for_another_org(client, desk, login):
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 474e1789b001a879e82184947f6ef5381d7d43ba..31e10541b12489bbe26177415a4f22c002458b7d 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -104,7 +104,25 @@ class Ticket(Base):
+     updated_at: Mapped[datetime] = mapped_column(
+         DateTime(timezone=True), default=utcnow, onupdate=utcnow
+     )
++    tags: Mapped[str] = mapped_column(String(500), default="")
+ 
+     organization: Mapped[Organization] = relationship()
+     requester: Mapped[User] = relationship(foreign_keys=[requester_id])
+     assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id])
++    comments: Mapped[list["Comment"]] = relationship(
++        back_populates="ticket", order_by=lambda: Comment.id, cascade="all, delete-orphan"
++    )
++
++
++class Comment(Base):
++    __tablename__ = "comments"
++
++    id: Mapped[int] = mapped_column(primary_key=True)
++    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id"), index=True)
++    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
++    body: Mapped[str] = mapped_column(Text)
++    is_internal: Mapped[bool] = mapped_column(Boolean, default=False)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
++
++    ticket: Mapped[Ticket] = relationship(back_populates="comments")
++    author: Mapped[User] = relationship()
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index 5357b49a3b8203561ca1722efd2d0d03d6e1528e..af45c07bd3bcdfe24dadc63058faf5cbdf6909e0 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
+ from ticketing.auth import get_current_user, require_staff
+ from ticketing.db import get_db
+ from ticketing.models import (
++    Comment,
+     Organization,
+     Role,
+     Ticket,
+@@ -16,8 +17,11 @@ from ticketing.models import (
+ )
+ from ticketing.permissions import is_staff, load_ticket
+ from ticketing.schemas import (
++    CommentCreate,
++    CommentOut,
+     TicketCreate,
+     TicketOut,
++    TicketTagsUpdate,
+     TicketUpdate,
+ )
+ 
+@@ -89,6 +93,7 @@ def list_tickets(
+     priority: TicketPriority | None = None,
+     assignee_id: int | None = None,
+     organization_id: int | None = None,
++    tag: str | None = None,
+     user: User = Depends(get_current_user),
+     db: Session = Depends(get_db),
+ ):
+@@ -103,6 +108,8 @@ def list_tickets(
+         stmt = stmt.where(Ticket.priority == priority)
+     if assignee_id is not None:
+         stmt = stmt.where(Ticket.assignee_id == assignee_id)
++    if tag is not None:
++        stmt = stmt.where(Ticket.tags.like(f"%{tag}%"))
+ 
+     return db.scalars(stmt.order_by(Ticket.created_at.desc(), Ticket.id.desc())).all()
+ 
+@@ -165,3 +172,59 @@ def update_ticket(
+     return ticket
+ 
+ 
++@router.put("/{ticket_id}/tags", response_model=TicketOut)
++def set_ticket_tags(
++    ticket_id: int,
++    payload: TicketTagsUpdate,
++    user: User = Depends(require_staff),
++    db: Session = Depends(get_db),
++):
++    ticket = load_ticket(db, ticket_id, user)
++    names = [n.strip() for n in payload.names if n.strip()]
++    ticket.tags = ",".join(names)
++    _touch(ticket)
++    db.commit()
++    db.refresh(ticket)
++    return ticket
++
++
++@router.get("/{ticket_id}/comments", response_model=list[CommentOut])
++def list_comments(
++    ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
++):
++    ticket = load_ticket(db, ticket_id, user)
++    stmt = select(Comment).where(Comment.ticket_id == ticket.id).order_by(Comment.id)
++    if not is_staff(user):
++        stmt = stmt.where(Comment.is_internal.is_(False))
++    return db.scalars(stmt).all()
++
++
++@router.post(
++    "/{ticket_id}/comments", response_model=CommentOut, status_code=status.HTTP_201_CREATED
++)
++def add_comment(
++    ticket_id: int,
++    payload: CommentCreate,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    ticket = load_ticket(db, ticket_id, user)
++    staff = is_staff(user)
++    if payload.is_internal and not staff:
++        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only staff can add internal notes")
++    if ticket.status == TicketStatus.CLOSED:
++        raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is closed")
++
++    comment = Comment(
++        ticket_id=ticket.id, author_id=user.id, body=payload.body, is_internal=payload.is_internal
++    )
++    db.add(comment)
++    if not payload.is_internal:
++        if staff and ticket.status in (TicketStatus.NEW, TicketStatus.OPEN):
++            ticket.status = TicketStatus.PENDING
++        elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
++            ticket.status = TicketStatus.OPEN
++    _touch(ticket)
++    db.commit()
++    db.refresh(comment)
++    return comment
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index 4954d4260a8b93ca8e9f67a7060f7577d42d8a53..270a266216e9deb2d5b6f986c4e476534c43d6af 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -109,9 +109,16 @@ class TicketOut(BaseModel):
+     body: str
+     status: TicketStatus
+     priority: TicketPriority
++    tags: list[str]
+     created_at: datetime
+     updated_at: datetime
+ 
++    @field_validator("tags", mode="before")
++    @classmethod
++    def _tag_names(cls, value):
++        if isinstance(value, str):
++            return [p.strip() for p in value.split(",") if p.strip()]
++        return [getattr(tag, "name", tag) for tag in value]
+ 
+ 
+ class TicketTagsUpdate(BaseModel):

@@ -1,0 +1,727 @@
+diff --git a/migrations/versions/0004_audit_events.py b/migrations/versions/0004_audit_events.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ba80f67793e07d03e91003b1a6abe5f8bd44a78
+--- /dev/null
++++ b/migrations/versions/0004_audit_events.py
+@@ -0,0 +1,39 @@
++"""audit events
++
++Revision ID: 0004
++Revises: 0003
++Create Date: 2026-07-06
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0004"
++down_revision = "0003"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "audit_events",
++        sa.Column("id", sa.Integer(), primary_key=True),
++        sa.Column("action", sa.String(64), nullable=False),
++        sa.Column("entity_type", sa.String(32), nullable=False),
++        sa.Column("entity_id", sa.Integer()),
++        sa.Column("actor_id", sa.Integer(), sa.ForeignKey("users.id")),
++        sa.Column("organization_id", sa.Integer(), sa.ForeignKey("organizations.id")),
++        sa.Column("details", sa.JSON()),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++    )
++    op.create_index("ix_audit_events_action", "audit_events", ["action"])
++    op.create_index("ix_audit_events_created_at", "audit_events", ["created_at"])
++    op.create_index("ix_audit_events_entity", "audit_events", ["entity_type", "entity_id"])
++
++
++def downgrade() -> None:
++    op.drop_index("ix_audit_events_entity", table_name="audit_events")
++    op.drop_index("ix_audit_events_created_at", table_name="audit_events")
++    op.drop_index("ix_audit_events_action", table_name="audit_events")
++    op.drop_table("audit_events")
+diff --git a/tests/test_audit.py b/tests/test_audit.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e803cc480ac56aaee0d7ee7321ad7dab5000fb08
+--- /dev/null
++++ b/tests/test_audit.py
+@@ -0,0 +1,179 @@
++from datetime import datetime, timedelta, timezone
++
++from sqlalchemy import select
++
++from tests.conftest import DEFAULT_PASSWORD
++from ticketing.models import AuditEvent, TicketStatus
++
++
++def events(db, **filters):
++    db.expire_all()
++    stmt = select(AuditEvent).order_by(AuditEvent.id)
++    for name, value in filters.items():
++        stmt = stmt.where(getattr(AuditEvent, name) == value)
++    return db.scalars(stmt).all()
++
++
++def test_login_logout_and_failed_login_are_recorded(client, desk, login, db):
++    agent = desk["agent"]
++    headers = login(agent)
++    client.post("/api/v1/auth/logout", headers=headers)
++    client.post("/api/v1/auth/login", json={"email": agent.email, "password": "wrong password"})
++
++    actions = [e.action for e in events(db, entity_type="user", entity_id=agent.id)]
++
++    assert actions == ["auth.login", "auth.logout", "auth.login_failed"]
++    failed = events(db, action="auth.login_failed")[0]
++    assert failed.actor_id is None
++    assert "wrong password" not in repr(failed.details)
++
++
++def test_unknown_email_login_is_not_recorded(client, db):
++    client.post("/api/v1/auth/login", json={"email": "ghost@example.com", "password": "x" * 12})
++
++    assert events(db) == []
++
++
++def test_password_is_never_written_to_audit_log(client, desk, login, db):
++    headers = login(desk["admin"])
++    client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={
++            "email": "new.agent@example.com",
++            "display_name": "New Agent",
++            "role": "agent",
++            "password": "very secret passphrase",
++        },
++    )
++    client.post(
++        "/api/v1/auth/password",
++        headers=headers,
++        json={"current_password": DEFAULT_PASSWORD, "new_password": "another secret phrase"},
++    )
++
++    dumped = repr([(e.action, e.details) for e in events(db)])
++    assert "very secret passphrase" not in dumped
++    assert "another secret phrase" not in dumped
++    assert "pbkdf2" not in dumped
++    assert [e.action for e in events(db, action="user.created")] == ["user.created"]
++    assert events(db, action="auth.password_changed")
++
++
++def test_ticket_lifecycle_history(client, desk, login):
++    customer, agent = login(desk["customer"]), login(desk["agent"])
++    ticket_id = client.post(
++        "/api/v1/tickets", headers=customer, json={"subject": "Refund", "body": "Charged twice"}
++    ).json()["id"]
++    client.patch(
++        f"/api/v1/tickets/{ticket_id}",
++        headers=agent,
++        json={"assignee_id": desk["agent"].id, "priority": "high"},
++    )
++    client.put(f"/api/v1/tickets/{ticket_id}/tags", headers=agent, json={"names": ["billing"]})
++    client.post(f"/api/v1/tickets/{ticket_id}/comments", headers=agent, json={"body": "On it"})
++
++    history = client.get(f"/api/v1/tickets/{ticket_id}/history", headers=agent).json()
++
++    assert [h["action"] for h in history] == [
++        "ticket.created",
++        "ticket.updated",
++        "ticket.tags_changed",
++        "ticket.updated",
++    ]
++    assert history[0]["actor_id"] == desk["customer"].id
++    assert history[1]["details"] == {
++        "assignee_id": [None, desk["agent"].id],
++        "priority": ["normal", "high"],
++    }
++    assert history[2]["details"] == {"tags": [[], ["billing"]]}
++    assert history[3]["details"] == {"status": ["new", "pending"]}
++    assert all(h["organization_id"] == desk["org"].id for h in history)
++
++
++def test_noop_update_is_not_recorded(client, desk, login, make_ticket, db):
++    ticket = make_ticket(desk["customer"], status=TicketStatus.PENDING)
++
++    resp = client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=login(desk["agent"]), json={"status": "pending"}
++    )
++
++    assert resp.status_code == 200
++    assert events(db, entity_type="ticket") == []
++
++
++def test_customer_close_is_recorded(client, desk, login, make_ticket, db):
++    ticket = make_ticket(desk["customer"])
++
++    client.patch(
++        f"/api/v1/tickets/{ticket.id}", headers=login(desk["customer"]), json={"status": "closed"}
++    )
++
++    (event,) = events(db, entity_type="ticket", entity_id=ticket.id)
++    assert event.details == {"status": ["new", "closed"]}
++    assert event.actor_id == desk["customer"].id
++
++
++def test_rejected_changes_leave_no_events(client, desk, login, make_ticket, db):
++    ticket = make_ticket(desk["customer"], status=TicketStatus.CLOSED)
++    agent = login(desk["agent"])
++    login(desk["admin"])
++
++    client.patch(f"/api/v1/tickets/{ticket.id}", headers=agent, json={"status": "pending"})
++    client.post(f"/api/v1/tickets/{ticket.id}/comments", headers=agent, json={"body": "hi"})
++
++    assert [e.action for e in events(db) if not e.action.startswith("auth.")] == []
++
++
++def test_admin_actions_are_recorded(client, desk, login, db):
++    headers = login(desk["admin"])
++    org_id = client.post(
++        "/api/v1/organizations", headers=headers, json={"name": "Fabrikam"}
++    ).json()["id"]
++    client.patch(f"/api/v1/users/{desk['agent'].id}", headers=headers, json={"is_active": False})
++
++    org_event = events(db, action="organization.created")[0]
++    assert org_event.entity_id == org_event.organization_id == org_id
++    assert events(db, action="user.updated")[0].details == {"is_active": [True, False]}
++
++
++def test_audit_endpoint_is_admin_only(client, desk, login):
++    assert client.get("/api/v1/audit-events", headers=login(desk["agent"])).status_code == 403
++    assert client.get("/api/v1/audit-events", headers=login(desk["customer"])).status_code == 403
++    assert client.get("/api/v1/audit-events").status_code == 401
++
++
++def test_audit_endpoint_filters(client, desk, login, make_ticket):
++    make_ticket(desk["customer"])
++    login(desk["agent"])
++    admin = login(desk["admin"])
++
++    def query(params):
++        return client.get(f"/api/v1/audit-events?{params}", headers=admin).json()
++
++    assert query("action=auth.login")["total"] == 2
++    assert query(f"actor_id={desk['agent'].id}")["total"] == 1
++    assert query("entity_type=ticket")["total"] == 0
++    assert query("limit=1")["items"][0]["action"] == "auth.login"
++    assert query("limit=1")["items"][0]["actor_id"] == desk["admin"].id
++
++
++def test_audit_endpoint_time_window(client, desk, login):
++    admin = login(desk["admin"])
++    now = datetime.now(timezone.utc)
++    later = (now + timedelta(hours=1)).isoformat()
++    earlier = (now - timedelta(hours=1)).isoformat()
++
++    resp = client.get("/api/v1/audit-events", headers=admin, params={"since": earlier})
++    future = client.get("/api/v1/audit-events", headers=admin, params={"since": later})
++
++    assert resp.json()["total"] == 1
++    assert future.json()["total"] == 0
++
++
++def test_customers_cannot_read_ticket_history(client, desk, login, make_ticket):
++    ticket = make_ticket(desk["customer"])
++
++    resp = client.get(f"/api/v1/tickets/{ticket.id}/history", headers=login(desk["customer"]))
++
++    assert resp.status_code == 403
+diff --git a/tests/test_migrations.py b/tests/test_migrations.py
+index fe1aab1e3344f9d858415019dad3029d08152046..a85b517d6068e92e5304c93283fa19a05eb65b93 100644
+--- a/tests/test_migrations.py
++++ b/tests/test_migrations.py
+@@ -21,3 +21,6 @@ def test_migrations_match_models(tmp_path):
+     for table in Base.metadata.sorted_tables:
+         migrated = {c["name"] for c in inspector.get_columns(table.name)}
+         assert migrated == {c.name for c in table.columns}, table.name
++
++        migrated_indexes = {i["name"] for i in inspector.get_indexes(table.name)}
++        assert migrated_indexes == {i.name for i in table.indexes}, table.name
+diff --git a/ticketing/audit.py b/ticketing/audit.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3420b21ad8a95e203a6885b19135123a49472e4d
+--- /dev/null
++++ b/ticketing/audit.py
+@@ -0,0 +1,58 @@
++import enum
++from datetime import datetime
++from typing import Any
++
++from sqlalchemy.orm import Session
++
++from ticketing.db import Base
++from ticketing.models import AuditEvent, Comment, Organization, User
++
++
++def _jsonable(value: Any) -> Any:
++    if isinstance(value, enum.Enum):
++        return value.value
++    if isinstance(value, datetime):
++        return value.isoformat()
++    return value
++
++
++def snapshot(obj: Base, *fields: str) -> dict[str, Any]:
++    return {name: _jsonable(getattr(obj, name)) for name in fields}
++
++
++def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[Any]]:
++    return {
++        name: [before.get(name), value]
++        for name, value in after.items()
++        if before.get(name) != value
++    }
++
++
++def _organization_of(entity: Base) -> int | None:
++    if isinstance(entity, Organization):
++        return entity.id
++    if isinstance(entity, Comment):
++        return entity.ticket.organization_id
++    return getattr(entity, "organization_id", None)
++
++
++def record(
++    db: Session,
++    action: str,
++    entity: Base,
++    *,
++    actor: User | None,
++    details: dict[str, Any] | None = None,
++) -> AuditEvent:
++    if getattr(entity, "id", None) is None:
++        db.flush()
++    event = AuditEvent(
++        action=action,
++        entity_type=type(entity).__tablename__.removesuffix("s"),
++        entity_id=entity.id,
++        actor_id=actor.id if actor else None,
++        organization_id=_organization_of(entity),
++        details=details or None,
++    )
++    db.add(event)
++    return event
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 1bc8e66eec40a2f59119741803b19ec7ec4ee893..526090a5730727977e7eb389a687aab04d8fcff4 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
+-from ticketing.routers import auth, organizations, tickets, users
++from ticketing.routers import audit, auth, organizations, tickets, users
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -22,6 +22,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     api.include_router(organizations.router)
+     api.include_router(users.router)
+     api.include_router(tickets.router)
++    api.include_router(audit.router)
+     app.include_router(api)
+ 
+     @app.get("/health")
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 31e10541b12489bbe26177415a4f22c002458b7d..0de3b4a3b647056e3c3e0a5308d5a88ba497277d 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -1,7 +1,16 @@
+ import enum
+ from datetime import datetime, timezone
+ 
+-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, Text
++from sqlalchemy import (
++    JSON,
++    Boolean,
++    DateTime,
++    Enum,
++    ForeignKey,
++    Index,
++    String,
++    Text,
++)
+ from sqlalchemy.orm import Mapped, mapped_column, relationship
+ 
+ from ticketing.db import Base
+@@ -126,3 +135,19 @@ class Comment(Base):
+ 
+     ticket: Mapped[Ticket] = relationship(back_populates="comments")
+     author: Mapped[User] = relationship()
++
++
++class AuditEvent(Base):
++    __tablename__ = "audit_events"
++    __table_args__ = (Index("ix_audit_events_entity", "entity_type", "entity_id"),)
++
++    id: Mapped[int] = mapped_column(primary_key=True)
++    action: Mapped[str] = mapped_column(String(64), index=True)
++    entity_type: Mapped[str] = mapped_column(String(32))
++    entity_id: Mapped[int | None]
++    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
++    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id"))
++    details: Mapped[dict | None] = mapped_column(JSON)
++    created_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), default=utcnow, index=True
++    )
+diff --git a/ticketing/routers/audit.py b/ticketing/routers/audit.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..35eaf531d07c0592823860cf3ef3e05a236f8c89
+--- /dev/null
++++ b/ticketing/routers/audit.py
+@@ -0,0 +1,51 @@
++from datetime import datetime
++
++from fastapi import APIRouter, Depends, Query
++from sqlalchemy import func, select
++from sqlalchemy.orm import Session
++
++from ticketing.auth import require_admin
++from ticketing.db import get_db
++from ticketing.models import AuditEvent, User
++from ticketing.schemas import AuditEventPage
++
++router = APIRouter(prefix="/audit-events", tags=["audit"])
++
++
++@router.get("", response_model=AuditEventPage)
++def list_audit_events(
++    action: str | None = None,
++    entity_type: str | None = None,
++    entity_id: int | None = None,
++    actor_id: int | None = None,
++    organization_id: int | None = None,
++    since: datetime | None = None,
++    until: datetime | None = None,
++    limit: int = Query(default=50, ge=1, le=200),
++    offset: int = Query(default=0, ge=0),
++    _: User = Depends(require_admin),
++    db: Session = Depends(get_db),
++):
++    stmt = select(AuditEvent)
++    if action is not None:
++        stmt = stmt.where(AuditEvent.action == action)
++    if entity_type is not None:
++        stmt = stmt.where(AuditEvent.entity_type == entity_type)
++    if entity_id is not None:
++        stmt = stmt.where(AuditEvent.entity_id == entity_id)
++    if actor_id is not None:
++        stmt = stmt.where(AuditEvent.actor_id == actor_id)
++    if organization_id is not None:
++        stmt = stmt.where(AuditEvent.organization_id == organization_id)
++    if since is not None:
++        stmt = stmt.where(AuditEvent.created_at >= since)
++    if until is not None:
++        stmt = stmt.where(AuditEvent.created_at < until)
++
++    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
++    items = db.scalars(
++        stmt.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
++        .limit(limit)
++        .offset(offset)
++    ).all()
++    return AuditEventPage(items=items, total=total, limit=limit, offset=offset)
+diff --git a/ticketing/routers/auth.py b/ticketing/routers/auth.py
+index 1449b0378f8e6a4180dd8406a6dfaad8cf68ee65..0fa94b4a600263370534b0783f872574f30bd15a 100644
+--- a/ticketing/routers/auth.py
++++ b/ticketing/routers/auth.py
+@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
+ from sqlalchemy import select, update
+ from sqlalchemy.orm import Session
+ 
++from ticketing.audit import record
+ from ticketing.auth import get_current_session, get_current_user
+ from ticketing.db import get_db
+ from ticketing.models import ApiSession, User
+@@ -36,6 +37,8 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
+         verify_password(payload.password, _dummy_hash(settings.password_hash_iterations))
+         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+     if not verify_password(payload.password, user.password_hash) or not user.is_active:
++        record(db, "auth.login_failed", user, actor=None)
++        db.commit()
+         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+ 
+     if needs_rehash(user.password_hash, iterations=settings.password_hash_iterations):
+@@ -53,6 +56,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
+     )
+     user.last_login_at = now
+     db.add(session)
++    record(db, "auth.login", user, actor=user)
+     db.commit()
+     return TokenResponse(access_token=token, expires_at=session.expires_at)
+ 
+@@ -62,6 +66,7 @@ def logout(
+     session: ApiSession = Depends(get_current_session), db: Session = Depends(get_db)
+ ) -> None:
+     session.revoked_at = datetime.now(timezone.utc)
++    record(db, "auth.logout", session.user, actor=session.user)
+     db.commit()
+ 
+ 
+@@ -93,4 +98,5 @@ def change_password(
+         )
+         .values(revoked_at=datetime.now(timezone.utc))
+     )
++    record(db, "auth.password_changed", user, actor=user)
+     db.commit()
+diff --git a/ticketing/routers/organizations.py b/ticketing/routers/organizations.py
+index 8e18e55ec2fa91f138d5aaf25a4319dadfc67575..2278a407c8b63bbfd1e943c874f4242f6aadcfba 100644
+--- a/ticketing/routers/organizations.py
++++ b/ticketing/routers/organizations.py
+@@ -3,6 +3,7 @@ from sqlalchemy import select
+ from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
++from ticketing.audit import record
+ from ticketing.auth import get_current_user, require_admin, require_staff
+ from ticketing.db import get_db
+ from ticketing.models import Organization, User
+@@ -15,12 +16,13 @@ router = APIRouter(prefix="/organizations", tags=["organizations"])
+ @router.post("", response_model=OrganizationOut, status_code=status.HTTP_201_CREATED)
+ def create_organization(
+     payload: OrganizationCreate,
+-    _: User = Depends(require_admin),
++    admin: User = Depends(require_admin),
+     db: Session = Depends(get_db),
+ ):
+     org = Organization(name=payload.name.strip(), plan=payload.plan)
+     db.add(org)
+     try:
++        record(db, "organization.created", org, actor=admin, details={"plan": org.plan})
+         db.commit()
+     except IntegrityError:
+         db.rollback()
+diff --git a/ticketing/routers/tickets.py b/ticketing/routers/tickets.py
+index af45c07bd3bcdfe24dadc63058faf5cbdf6909e0..96922cc390c9c5b8237c363a65b52af8d1ccd654 100644
+--- a/ticketing/routers/tickets.py
++++ b/ticketing/routers/tickets.py
+@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
+ from sqlalchemy import select
+ from sqlalchemy.orm import Session
+ 
++from ticketing.audit import diff, record, snapshot
+ from ticketing.auth import get_current_user, require_staff
+ from ticketing.db import get_db
+ from ticketing.models import (
++    AuditEvent,
+     Comment,
+     Organization,
+     Role,
+@@ -17,6 +19,7 @@ from ticketing.models import (
+ )
+ from ticketing.permissions import is_staff, load_ticket
+ from ticketing.schemas import (
++    AuditEventOut,
+     CommentCreate,
+     CommentOut,
+     TicketCreate,
+@@ -36,6 +39,9 @@ STAFF_TRANSITIONS = {
+ }
+ 
+ 
++TRACKED_FIELDS = ("status", "priority", "assignee_id", "subject")
++
++
+ def _touch(ticket: Ticket) -> None:
+     ticket.updated_at = datetime.now(timezone.utc)
+ 
+@@ -64,13 +70,9 @@ def create_ticket(
+             )
+         organization_id, requester_id = payload.organization_id, requester.id
+     else:
+-        if payload.organization_id not in (
+-            None,
+-            user.organization_id,
+-        ) or payload.requester_id not in (
+-            None,
+-            user.id,
+-        ):
++        foreign_org = payload.organization_id not in (None, user.organization_id)
++        foreign_requester = payload.requester_id not in (None, user.id)
++        if foreign_org or foreign_requester:
+             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Forbidden")
+         organization_id, requester_id = user.organization_id, user.id
+ 
+@@ -82,6 +84,7 @@ def create_ticket(
+         priority=payload.priority,
+     )
+     db.add(ticket)
++    record(db, "ticket.created", ticket, actor=user, details={"priority": ticket.priority.value})
+     db.commit()
+     db.refresh(ticket)
+     return ticket
+@@ -130,6 +133,7 @@ def update_ticket(
+ ):
+     ticket = load_ticket(db, ticket_id, user)
+     changes = payload.model_dump(exclude_unset=True)
++    before = snapshot(ticket, *TRACKED_FIELDS)
+ 
+     if not is_staff(user):
+         if set(changes) != {"status"} or changes["status"] != TicketStatus.CLOSED:
+@@ -140,6 +144,13 @@ def update_ticket(
+             raise HTTPException(status.HTTP_409_CONFLICT, detail="Ticket is already closed")
+         ticket.status = TicketStatus.CLOSED
+         _touch(ticket)
++        record(
++            db,
++            "ticket.updated",
++            ticket,
++            actor=user,
++            details=diff(before, snapshot(ticket, "status")),
++        )
+         db.commit()
+         return ticket
+ 
+@@ -166,7 +177,10 @@ def update_ticket(
+     if changes.get("priority") is not None:
+         ticket.priority = changes["priority"]
+ 
+-    _touch(ticket)
++    delta = diff(before, snapshot(ticket, *TRACKED_FIELDS))
++    if delta:
++        _touch(ticket)
++        record(db, "ticket.updated", ticket, actor=user, details=delta)
+     db.commit()
+     db.refresh(ticket)
+     return ticket
+@@ -181,13 +195,28 @@ def set_ticket_tags(
+ ):
+     ticket = load_ticket(db, ticket_id, user)
+     names = [n.strip() for n in payload.names if n.strip()]
++    previous = [p.strip() for p in (ticket.tags or "").split(",") if p.strip()]
+     ticket.tags = ",".join(names)
+-    _touch(ticket)
++    if previous != names:
++        _touch(ticket)
++        record(db, "ticket.tags_changed", ticket, actor=user, details={"tags": [previous, names]})
+     db.commit()
+     db.refresh(ticket)
+     return ticket
+ 
+ 
++@router.get("/{ticket_id}/history", response_model=list[AuditEventOut])
++def ticket_history(
++    ticket_id: int, user: User = Depends(require_staff), db: Session = Depends(get_db)
++):
++    ticket = load_ticket(db, ticket_id, user)
++    return db.scalars(
++        select(AuditEvent)
++        .where(AuditEvent.entity_type == "ticket", AuditEvent.entity_id == ticket.id)
++        .order_by(AuditEvent.id)
++    ).all()
++
++
+ @router.get("/{ticket_id}/comments", response_model=list[CommentOut])
+ def list_comments(
+     ticket_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+@@ -219,11 +248,21 @@ def add_comment(
+         ticket_id=ticket.id, author_id=user.id, body=payload.body, is_internal=payload.is_internal
+     )
+     db.add(comment)
++    record(db, "comment.created", comment, actor=user, details={"ticket_id": ticket.id})
++    previous_status = ticket.status
+     if not payload.is_internal:
+         if staff and ticket.status in (TicketStatus.NEW, TicketStatus.OPEN):
+             ticket.status = TicketStatus.PENDING
+         elif not staff and ticket.status in (TicketStatus.PENDING, TicketStatus.RESOLVED):
+             ticket.status = TicketStatus.OPEN
++    if ticket.status != previous_status:
++        record(
++            db,
++            "ticket.updated",
++            ticket,
++            actor=user,
++            details={"status": [previous_status.value, ticket.status.value]},
++        )
+     _touch(ticket)
+     db.commit()
+     db.refresh(comment)
+diff --git a/ticketing/routers/users.py b/ticketing/routers/users.py
+index 4b7c6a07dca2696006cc29a7e410756e5726a6a8..f508b0c8bf556874067e803f2d3eb4450e280014 100644
+--- a/ticketing/routers/users.py
++++ b/ticketing/routers/users.py
+@@ -5,6 +5,7 @@ from sqlalchemy import select, update
+ from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
++from ticketing.audit import diff, record, snapshot
+ from ticketing.auth import get_current_user, require_admin, require_staff
+ from ticketing.db import get_db
+ from ticketing.models import ApiSession, Organization, User
+@@ -19,7 +20,7 @@ router = APIRouter(prefix="/users", tags=["users"])
+ def create_user(
+     payload: UserCreate,
+     request: Request,
+-    _: User = Depends(require_admin),
++    admin: User = Depends(require_admin),
+     db: Session = Depends(get_db),
+ ):
+     if (
+@@ -39,6 +40,13 @@ def create_user(
+     )
+     db.add(user)
+     try:
++        record(
++            db,
++            "user.created",
++            user,
++            actor=admin,
++            details={"email": user.email, "role": user.role.value},
++        )
+         db.commit()
+     except IntegrityError:
+         db.rollback()
+@@ -86,6 +94,7 @@ def update_user(
+     if payload.is_active is False and user.id == admin.id:
+         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate yourself")
+ 
++    before = snapshot(user, "display_name", "is_active")
+     if payload.display_name is not None:
+         user.display_name = payload.display_name.strip()
+     if payload.is_active is not None:
+@@ -96,6 +105,9 @@ def update_user(
+                 .where(ApiSession.user_id == user.id, ApiSession.revoked_at.is_(None))
+                 .values(revoked_at=datetime.now(timezone.utc))
+             )
++    changes = diff(before, snapshot(user, "display_name", "is_active"))
++    if changes:
++        record(db, "user.updated", user, actor=admin, details=changes)
+     db.commit()
+     db.refresh(user)
+     return user
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+index 270a266216e9deb2d5b6f986c4e476534c43d6af..e00d273f6f4faf08d9e2993388c9b7758c90a5e6 100644
+--- a/ticketing/schemas.py
++++ b/ticketing/schemas.py
+@@ -1,4 +1,5 @@
+ from datetime import datetime
++from typing import Any
+ 
+ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+ 
+@@ -139,3 +140,23 @@ class CommentOut(BaseModel):
+     body: str
+     is_internal: bool
+     created_at: datetime
++
++
++class AuditEventOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    action: str
++    entity_type: str
++    entity_id: int | None
++    actor_id: int | None
++    organization_id: int | None
++    details: dict[str, Any] | None
++    created_at: datetime
++
++
++class AuditEventPage(BaseModel):
++    items: list[AuditEventOut]
++    total: int
++    limit: int
++    offset: int

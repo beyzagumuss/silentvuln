@@ -1,0 +1,19 @@
+diff --git a/tests/test_migrations.py b/tests/test_migrations.py
+index ab94498373e3be7ca87dfd1ec329978555de0a91..d176671df61964e1ffebd947cabcd21af321f994 100644
+--- a/tests/test_migrations.py
++++ b/tests/test_migrations.py
+@@ -73,3 +73,14 @@ def test_tags_migration_downgrades_to_text(tmp_path):
+     with engine.connect() as conn:
+         rows = dict(conn.exec_driver_sql("SELECT id, tags FROM tickets").all())
+     assert rows == {1: "billing,vip"}
++
++
++def test_full_downgrade(tmp_path):
++    url = f"sqlite:///{tmp_path / 'roundtrip.db'}"
++    cfg = Config(str(ROOT / "alembic.ini"))
++    cfg.set_main_option("script_location", str(ROOT / "migrations"))
++    cfg.set_main_option("sqlalchemy.url", url)
++    command.upgrade(cfg, "head")
++    command.downgrade(cfg, "base")
++
++    assert inspect(create_engine(url)).get_table_names() == ["alembic_version"]

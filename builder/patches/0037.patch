@@ -1,0 +1,39 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f2cfef1dfbaec48f2bb80f3c03a1054dd17dd364..78165db4d5038eb1f9b72204d26eedd7d1be6c9c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,15 @@
+ 
+ Notable changes to the API and its configuration. Dates are release dates.
+ 
++## [0.3.1] - 2026-09-15
++
++### Added
++- Per-client rate limit on all API requests (`TICKETING_RATE_LIMIT`).
++
++### Fixed
++- `?overdue=false` dropped tickets that have no due date.
++- The notification worker no longer gives up on a batch when one delivery fails.
++
+ ## [0.3.0] - 2026-09-01
+ 
+ ### Added
+diff --git a/pyproject.toml b/pyproject.toml
+index 4a4c72cddf511cb9c36db1b06015555eec8eb985..a580bd54c797e995fd98b3f350bd2ef02afb1749 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "ticketing-service"
+-version = "0.3.0"
++version = "0.3.1"
+ description = "Internal support ticketing API"
+ requires-python = ">=3.11"
+ 
+diff --git a/ticketing/__init__.py b/ticketing/__init__.py
+index 493f7415d73d5d2a0875222a1c7296000935cccc..260c070a890dcf7c1bff15a9d7d64570ad806e74 100644
+--- a/ticketing/__init__.py
++++ b/ticketing/__init__.py
+@@ -1 +1 @@
+-__version__ = "0.3.0"
++__version__ = "0.3.1"

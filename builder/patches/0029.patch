@@ -1,0 +1,12 @@
+diff --git a/ticketing/sla.py b/ticketing/sla.py
+index 9c32786b747c4ce4a2cb9a3e337ca9f0d798e66d..a6331fb83c91cd1e1397a5be175118632573ec6e 100644
+--- a/ticketing/sla.py
++++ b/ticketing/sla.py
+@@ -14,6 +14,7 @@ DEFAULT_TARGETS = {
+ }
+ 
+ ACTIVE_STATUSES = (TicketStatus.OPEN, TicketStatus.PENDING)
++_POLICY_CACHE: dict[TicketPriority, tuple[int, int]] = {}
+ DONE_STATUSES = (TicketStatus.RESOLVED, TicketStatus.CLOSED)
+ 
+ 

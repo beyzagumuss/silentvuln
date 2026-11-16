@@ -1,0 +1,48 @@
+diff --git a/ticketing/macros.py b/ticketing/macros.py
+index 220c75f3a9ba498ecfc93ebe6d623d3f7ec01ba7..f9efd5f730fe2353d592c2f5dfe7b252860ed424 100644
+--- a/ticketing/macros.py
++++ b/ticketing/macros.py
+@@ -59,6 +59,7 @@ def apply_macro(db: Session, ticket: Ticket, macro: Macro, agent: User) -> Comme
+     if tags_after != tags_before:
+         changes["tags"] = [tags_before, tags_after]
+ 
++    # FIXME: read-modify-write, two agents applying the same macro at once can lose a count.
+     macro.usage_count += 1
+     touch(ticket)
+     record(
+diff --git a/ticketing/routers/users.py b/ticketing/routers/users.py
+index f508b0c8bf556874067e803f2d3eb4450e280014..f98b8aa4134122a435c844aefaae569db1af0bc6 100644
+--- a/ticketing/routers/users.py
++++ b/ticketing/routers/users.py
+@@ -61,6 +61,7 @@ def list_users(
+     _: User = Depends(require_staff),
+     db: Session = Depends(get_db),
+ ):
++    # TODO: paginate like /tickets once an organization has more than a few hundred users.
+     stmt = select(User).order_by(User.id)
+     if organization_id is not None:
+         stmt = stmt.where(User.organization_id == organization_id)
+diff --git a/ticketing/sla.py b/ticketing/sla.py
+index ae54f7300d38e37fb8a58fbb27e9c80694481b5d..47433888e3fd8283a6b6ff50ad17bad1faa25643 100644
+--- a/ticketing/sla.py
++++ b/ticketing/sla.py
+@@ -40,6 +40,7 @@ def apply_targets(db: Session, ticket: Ticket) -> None:
+         ticket.first_response_due_at = None
+         ticket.resolution_due_at = None
+         return
++    # TODO: business hours and holidays. Targets are wall-clock minutes for now (#88).
+     opened = ticket.created_at
+     ticket.first_response_due_at = opened + timedelta(minutes=policy.first_response_minutes)
+     ticket.resolution_due_at = opened + timedelta(minutes=policy.resolution_minutes)
+diff --git a/ticketing/worker.py b/ticketing/worker.py
+index 24ba2b334f53e0aa5ea44813100195ef1e8b8284..8e81d46cf7b869336da0c3fc0589b78b5e15ece1 100644
+--- a/ticketing/worker.py
++++ b/ticketing/worker.py
+@@ -78,6 +78,7 @@ def process_due(
+     """
+     now = now or datetime.now(timezone.utc)
+     with session_factory() as db:
++        # TODO: claim rows (FOR UPDATE SKIP LOCKED on Postgres) before running a second worker.
+         ids = db.scalars(
+             select(Notification.id)
+             .where(

@@ -1,0 +1,443 @@
+diff --git a/tests/test_organizations.py b/tests/test_organizations.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..46998f495d4b71fb75c0f6266eb33d8ba54fde75
+--- /dev/null
++++ b/tests/test_organizations.py
+@@ -0,0 +1,49 @@
++from ticketing.models import Role
++
++
++def test_admin_creates_organization(client, make_user, login):
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/organizations", headers=headers, json={"name": "Contoso", "plan": "enterprise"}
++    )
++
++    assert resp.status_code == 201
++    assert resp.json()["plan"] == "enterprise"
++
++
++def test_duplicate_organization_conflicts(client, make_user, make_org, login):
++    make_org("Contoso")
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post("/api/v1/organizations", headers=headers, json={"name": "Contoso"})
++
++    assert resp.status_code == 409
++
++
++def test_unknown_plan_rejected(client, make_user, login):
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/organizations", headers=headers, json={"name": "X", "plan": "platinum"}
++    )
++
++    assert resp.status_code == 422
++
++
++def test_agent_lists_but_cannot_create(client, make_user, make_org, login):
++    make_org("Contoso")
++    headers = login(make_user(role=Role.AGENT))
++
++    assert client.get("/api/v1/organizations", headers=headers).json()[0]["name"] == "Contoso"
++    resp = client.post("/api/v1/organizations", headers=headers, json={"name": "New"})
++    assert resp.status_code == 403
++
++
++def test_customer_sees_only_own_organization(client, make_user, make_org, login):
++    mine, other = make_org("Mine"), make_org("Other")
++    headers = login(make_user(role=Role.CUSTOMER, organization=mine))
++
++    assert client.get("/api/v1/organizations", headers=headers).status_code == 403
++    assert client.get(f"/api/v1/organizations/{mine.id}", headers=headers).status_code == 200
++    assert client.get(f"/api/v1/organizations/{other.id}", headers=headers).status_code == 404
+diff --git a/tests/test_users.py b/tests/test_users.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc93320c7cb9c345285a310f7a49beb912604f82
+--- /dev/null
++++ b/tests/test_users.py
+@@ -0,0 +1,137 @@
++from ticketing.models import Role
++
++
++def test_admin_creates_customer(client, make_user, make_org, login):
++    org = make_org()
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={
++            "email": "Buyer@Northwind.example",
++            "display_name": "Sam Buyer",
++            "role": "customer",
++            "organization_id": org.id,
++            "password": "long enough password",
++        },
++    )
++
++    assert resp.status_code == 201, resp.text
++    body = resp.json()
++    assert body["email"] == "buyer@northwind.example"
++    assert "password" not in body and "password_hash" not in body
++
++
++def test_created_password_is_not_stored_in_plaintext(client, make_user, login, db):
++    from ticketing.models import User
++
++    headers = login(make_user(role=Role.ADMIN))
++    client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={"email": "new@example.com", "display_name": "New Agent", "role": "agent",
++              "password": "long enough password"},
++    )
++
++    stored = db.query(User).filter_by(email="new@example.com").one().password_hash
++    assert "long enough password" not in stored
++    assert stored.startswith("pbkdf2_sha256$")
++
++
++def test_agent_cannot_create_users(client, make_user, login):
++    headers = login(make_user(role=Role.AGENT))
++
++    resp = client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={"email": "x@example.com", "display_name": "X", "role": "agent",
++              "password": "long enough password"},
++    )
++
++    assert resp.status_code == 403
++
++
++def test_customer_needs_organization(client, make_user, login):
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={"email": "c@example.com", "display_name": "C", "role": "customer",
++              "password": "long enough password"},
++    )
++
++    assert resp.status_code == 422
++
++
++def test_short_password_rejected(client, make_user, login):
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={"email": "s@example.com", "display_name": "S", "role": "agent", "password": "short"},
++    )
++
++    assert resp.status_code == 422
++
++
++def test_duplicate_email_conflicts(client, make_user, login):
++    make_user(email="taken@example.com")
++    headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.post(
++        "/api/v1/users",
++        headers=headers,
++        json={"email": "taken@example.com", "display_name": "T", "role": "agent",
++              "password": "long enough password"},
++    )
++
++    assert resp.status_code == 409
++
++
++def test_customer_cannot_list_users_or_see_others(client, make_user, make_org, login):
++    org = make_org()
++    me = make_user(role=Role.CUSTOMER, organization=org)
++    colleague = make_user(role=Role.CUSTOMER, organization=org)
++    headers = login(me)
++
++    assert client.get("/api/v1/users", headers=headers).status_code == 403
++    assert client.get(f"/api/v1/users/{colleague.id}", headers=headers).status_code == 404
++    assert client.get(f"/api/v1/users/{me.id}", headers=headers).status_code == 200
++
++
++def test_staff_can_filter_users_by_organization(client, make_user, make_org, login):
++    a, b = make_org("Org A"), make_org("Org B")
++    make_user(role=Role.CUSTOMER, organization=a)
++    make_user(role=Role.CUSTOMER, organization=b)
++    headers = login(make_user(role=Role.AGENT))
++
++    resp = client.get(f"/api/v1/users?organization_id={a.id}", headers=headers)
++
++    assert resp.status_code == 200
++    assert [u["organization_id"] for u in resp.json()] == [a.id]
++
++
++def test_admin_deactivation_revokes_sessions(client, make_user, login):
++    target = make_user(role=Role.AGENT)
++    target_headers = login(target)
++    admin_headers = login(make_user(role=Role.ADMIN))
++
++    resp = client.patch(
++        f"/api/v1/users/{target.id}", headers=admin_headers, json={"is_active": False}
++    )
++
++    assert resp.status_code == 200
++    assert resp.json()["is_active"] is False
++    assert client.get("/api/v1/auth/me", headers=target_headers).status_code == 401
++
++
++def test_admin_cannot_deactivate_self(client, make_user, login):
++    admin = make_user(role=Role.ADMIN)
++    headers = login(admin)
++
++    resp = client.patch(f"/api/v1/users/{admin.id}", headers=headers, json={"is_active": False})
++
++    assert resp.status_code == 400
+diff --git a/ticketing/cli.py b/ticketing/cli.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..33b817dcedbfa0872a502f452ef6ae9a10eb403e
+--- /dev/null
++++ b/ticketing/cli.py
+@@ -0,0 +1,60 @@
++import argparse
++import getpass
++import sys
++
++from sqlalchemy import select
++from sqlalchemy.orm import sessionmaker
++
++from ticketing.config import get_settings
++from ticketing.db import make_engine
++from ticketing.models import Role, User
++from ticketing.schemas import MIN_PASSWORD_LENGTH
++from ticketing.security import hash_password
++
++
++def create_admin(email: str, display_name: str) -> int:
++    settings = get_settings()
++    password = getpass.getpass("Password: ")
++    if len(password) < MIN_PASSWORD_LENGTH:
++        print(f"Password must be at least {MIN_PASSWORD_LENGTH} characters", file=sys.stderr)
++        return 1
++    if password != getpass.getpass("Repeat password: "):
++        print("Passwords do not match", file=sys.stderr)
++        return 1
++
++    factory = sessionmaker(bind=make_engine(settings.database_url))
++    with factory() as db:
++        email = email.strip().lower()
++        if db.scalar(select(User).where(User.email == email)) is not None:
++            print(f"{email} already exists", file=sys.stderr)
++            return 1
++        db.add(
++            User(
++                email=email,
++                display_name=display_name,
++                role=Role.ADMIN,
++                password_hash=hash_password(
++                    password, iterations=settings.password_hash_iterations
++                ),
++            )
++        )
++        db.commit()
++    print(f"Created admin {email}")
++    return 0
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(prog="python -m ticketing.cli")
++    sub = parser.add_subparsers(dest="command", required=True)
++    admin = sub.add_parser("create-admin", help="create a support admin account")
++    admin.add_argument("--email", required=True)
++    admin.add_argument("--name", required=True)
++
++    args = parser.parse_args(argv)
++    if args.command == "create-admin":
++        return create_admin(args.email, args.name)
++    return 2
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/ticketing/main.py b/ticketing/main.py
+index ac11e84dd510bd3a44e5e0c44ddc48b9cb3acc38..6d7b2f1db57d2a121e16fdc68852aa56148a3782 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
+-from ticketing.routers import auth
++from ticketing.routers import auth, organizations, users
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -21,6 +21,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+ 
+     api = APIRouter(prefix="/api/v1")
+     api.include_router(auth.router)
++    api.include_router(organizations.router)
++    api.include_router(users.router)
+     app.include_router(api)
+ 
+     @app.get("/health")
+diff --git a/ticketing/routers/organizations.py b/ticketing/routers/organizations.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..82b65f0b2aa993e8d00f6b0080f2b159952982b4
+--- /dev/null
++++ b/ticketing/routers/organizations.py
+@@ -0,0 +1,47 @@
++from fastapi import APIRouter, Depends, HTTPException, status
++from sqlalchemy import select
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.orm import Session
++
++from ticketing.auth import get_current_user, require_admin, require_staff
++from ticketing.db import get_db
++from ticketing.models import Organization, User
++from ticketing.permissions import ensure_organization_access
++from ticketing.schemas import OrganizationCreate, OrganizationOut
++
++router = APIRouter(prefix="/organizations", tags=["organizations"])
++
++
++@router.post("", response_model=OrganizationOut, status_code=status.HTTP_201_CREATED)
++def create_organization(
++    payload: OrganizationCreate,
++    _: User = Depends(require_admin),
++    db: Session = Depends(get_db),
++):
++    org = Organization(name=payload.name.strip(), plan=payload.plan)
++    db.add(org)
++    try:
++        db.commit()
++    except IntegrityError:
++        db.rollback()
++        raise HTTPException(status.HTTP_409_CONFLICT, detail="Organization already exists")
++    db.refresh(org)
++    return org
++
++
++@router.get("", response_model=list[OrganizationOut])
++def list_organizations(_: User = Depends(require_staff), db: Session = Depends(get_db)):
++    return db.scalars(select(Organization).order_by(Organization.name)).all()
++
++
++@router.get("/{organization_id}", response_model=OrganizationOut)
++def get_organization(
++    organization_id: int,
++    user: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    ensure_organization_access(user, organization_id)
++    org = db.get(Organization, organization_id)
++    if org is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++    return org
+diff --git a/ticketing/routers/users.py b/ticketing/routers/users.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0565e4623ec7081e91b77cef20e2c7740ae886b5
+--- /dev/null
++++ b/ticketing/routers/users.py
+@@ -0,0 +1,98 @@
++from datetime import datetime, timezone
++
++from fastapi import APIRouter, Depends, HTTPException, Request, status
++from sqlalchemy import select, update
++from sqlalchemy.exc import IntegrityError
++from sqlalchemy.orm import Session
++
++from ticketing.auth import get_current_user, require_admin, require_staff
++from ticketing.db import get_db
++from ticketing.models import ApiSession, Organization, User
++from ticketing.permissions import is_staff
++from ticketing.schemas import UserCreate, UserOut, UserUpdate
++from ticketing.security import hash_password
++
++router = APIRouter(prefix="/users", tags=["users"])
++
++
++@router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
++def create_user(
++    payload: UserCreate,
++    request: Request,
++    _: User = Depends(require_admin),
++    db: Session = Depends(get_db),
++):
++    if payload.organization_id is not None and db.get(Organization, payload.organization_id) is None:
++        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown organization")
++
++    user = User(
++        email=payload.email,
++        display_name=payload.display_name.strip(),
++        role=payload.role,
++        organization_id=payload.organization_id,
++        password_hash=hash_password(
++            payload.password, iterations=request.app.state.settings.password_hash_iterations
++        ),
++    )
++    db.add(user)
++    try:
++        db.commit()
++    except IntegrityError:
++        db.rollback()
++        raise HTTPException(status.HTTP_409_CONFLICT, detail="Email already registered")
++    db.refresh(user)
++    return user
++
++
++@router.get("", response_model=list[UserOut])
++def list_users(
++    organization_id: int | None = None,
++    _: User = Depends(require_staff),
++    db: Session = Depends(get_db),
++):
++    stmt = select(User).order_by(User.id)
++    if organization_id is not None:
++        stmt = stmt.where(User.organization_id == organization_id)
++    return db.scalars(stmt).all()
++
++
++@router.get("/{user_id}", response_model=UserOut)
++def get_user(
++    user_id: int,
++    current: User = Depends(get_current_user),
++    db: Session = Depends(get_db),
++):
++    if not is_staff(current) and current.id != user_id:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++    user = db.get(User, user_id)
++    if user is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++    return user
++
++
++@router.patch("/{user_id}", response_model=UserOut)
++def update_user(
++    user_id: int,
++    payload: UserUpdate,
++    admin: User = Depends(require_admin),
++    db: Session = Depends(get_db),
++):
++    user = db.get(User, user_id)
++    if user is None:
++        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
++    if payload.is_active is False and user.id == admin.id:
++        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate yourself")
++
++    if payload.display_name is not None:
++        user.display_name = payload.display_name.strip()
++    if payload.is_active is not None:
++        user.is_active = payload.is_active
++        if not payload.is_active:
++            db.execute(
++                update(ApiSession)
++                .where(ApiSession.user_id == user.id, ApiSession.revoked_at.is_(None))
++                .values(revoked_at=datetime.now(timezone.utc))
++            )
++    db.commit()
++    db.refresh(user)
++    return user

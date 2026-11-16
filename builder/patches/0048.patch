@@ -1,0 +1,37 @@
+diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bb5c46a7506c67724c8f74ac2da177c4a6c0d3c
+--- /dev/null
++++ b/.github/CODEOWNERS
+@@ -0,0 +1,11 @@
++*                            @halvorsen-labs/support-platform
++
++/migrations/                 @elif-arslan-hl
++/ticketing/models.py         @elif-arslan-hl
++/ticketing/sla.py            @dkovac-hl
++/ticketing/notifications.py  @dkovac-hl
++/ticketing/worker.py         @dkovac-hl
++/ticketing/observability.py  @dkovac-hl
++/ticketing/macros.py         @priya-r-hl
++/ticketing/templating.py     @priya-r-hl
++/.github/                    @elif-arslan-hl @dkovac-hl
+diff --git a/.github/pull_request_template.md b/.github/pull_request_template.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a36d69907c0a80a1e64d3f40dd42f769d180bcc
+--- /dev/null
++++ b/.github/pull_request_template.md
+@@ -0,0 +1,14 @@
++## What
++
++<!-- One or two sentences. Link the issue: "Closes #123". -->
++
++## How to test
++
++<!-- Steps or requests a reviewer can run locally. -->
++
++## Checklist
++
++- [ ] Tests added or updated
++- [ ] Alembic revision for any schema change
++- [ ] CHANGELOG.md updated if clients will notice
++- [ ] Decision record in `docs/decisions/` if this changes how we do something

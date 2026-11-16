@@ -1,0 +1,65 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..43fe549f730c9b23565e199b90debdc69b8e8c47
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,9 @@
++.git
++.venv
++.env
++*.db
++__pycache__
++.pytest_cache
++.ruff_cache
++tests
++docs
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..a670734bc180d108ceb983de69c02ba11d140544
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,20 @@
++name: ci
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
++        with:
++          python-version: "3.11"
++          cache: pip
++      - run: pip install -r requirements-dev.txt
++      - run: ruff check ticketing tests migrations
++      - run: ruff format --check ticketing tests migrations
++      - run: pytest
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce53e4fc02e3e061e317f75059947ade79efb6de
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,18 @@
++FROM python:3.11-slim-bookworm
++
++ENV PYTHONDONTWRITEBYTECODE=1 \
++    PYTHONUNBUFFERED=1
++
++WORKDIR /app
++COPY requirements.txt .
++RUN pip install --no-cache-dir -r requirements.txt
++
++COPY alembic.ini .
++COPY migrations/ migrations/
++COPY ticketing/ ticketing/
++
++RUN useradd --create-home app
++USER app
++
++EXPOSE 8000
++CMD ["uvicorn", "ticketing.main:app", "--host", "0.0.0.0", "--port", "8000"]

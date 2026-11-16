@@ -1,0 +1,45 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7be2d2576634d23d3d5091bf7f6d1f2de3a16b66..dc25692c77565a1efc1cbc6d1d2da244c4791a88 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,21 @@
+ 
+ Notable changes to the API and its configuration. Dates are release dates.
+ 
++## [0.2.0] - 2026-08-03
++
++### Added
++- Audit log of ticket, user and organization changes (`GET /audit`, admin only) and
++  per-ticket history (`GET /tickets/{id}/history`, staff).
++- SLA policies per priority (`/sla`), with defaults seeded by the migration.
++- Tag management (`/tags`) and `PUT /tickets/{id}/tags`.
++- Ticket list filters: `priority`, `assignee_id`, `organization_id`, `tag`.
++
++### Changed
++- **Breaking:** `GET /tickets` returns `{"items", "total", "limit", "offset"}` instead of a
++  bare array. `limit` defaults to 25, max 100.
++- **Breaking:** tags are no longer free text on the ticket. Existing tags were migrated;
++  unknown tag names are rejected with 422.
++
+ ## [0.1.0] - 2026-07-03
+ 
+ First internal release.
+diff --git a/pyproject.toml b/pyproject.toml
+index 238478d0817e332847f744b96882bb9a11aca40b..93fab8d00a9c90c3c539cec8f0fbfd35dfed81b0 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "ticketing-service"
+-version = "0.1.0"
++version = "0.2.0"
+ description = "Internal support ticketing API"
+ requires-python = ">=3.11"
+ 
+diff --git a/ticketing/__init__.py b/ticketing/__init__.py
+index 3dc1f76bc69e3f559bee6253b24fc93acee9e1f9..d3ec452c319b475c6661b100f2dd22ca031ed911 100644
+--- a/ticketing/__init__.py
++++ b/ticketing/__init__.py
+@@ -1 +1 @@
+-__version__ = "0.1.0"
++__version__ = "0.2.0"

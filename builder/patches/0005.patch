@@ -1,0 +1,643 @@
+diff --git a/.env.example b/.env.example
+index 01c38c93252f27623f4011e6cf5373a9f7ac6b54..fb9e36059490a09f4a25477246cdf5f07bcb175d 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,3 +1,4 @@
+ TICKETING_DATABASE_URL=sqlite:///./ticketing.db
+ TICKETING_LOG_LEVEL=INFO
+ TICKETING_SESSION_TTL_HOURS=12
++TICKETING_PASSWORD_HASH_ITERATIONS=600000
+diff --git a/migrations/versions/0002_sessions.py b/migrations/versions/0002_sessions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..26a4f666bd58578f2a15cf1851af3b798638407e
+--- /dev/null
++++ b/migrations/versions/0002_sessions.py
+@@ -0,0 +1,37 @@
++"""api sessions, admin role, last login
++
++Revision ID: 0002
++Revises: 0001
++Create Date: 2026-06-15
++
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "0002"
++down_revision = "0001"
++branch_labels = None
++depends_on = None
++
++
++def upgrade() -> None:
++    op.create_table(
++        "sessions",
++        sa.Column("id", sa.Integer(), primary_key=True),
++        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=False),
++        sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("revoked_at", sa.DateTime(timezone=True)),
++    )
++    op.create_index("ix_sessions_user_id", "sessions", ["user_id"])
++    with op.batch_alter_table("users") as batch:
++        batch.add_column(sa.Column("last_login_at", sa.DateTime(timezone=True)))
++
++
++def downgrade() -> None:
++    with op.batch_alter_table("users") as batch:
++        batch.drop_column("last_login_at")
++    op.drop_index("ix_sessions_user_id", table_name="sessions")
++    op.drop_table("sessions")
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 5b297a3531a308e01a624c6a3af2a9018807176b..b0084cd33d8c85585abbc16ddcb78ac10c885b0c 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -3,12 +3,23 @@ from fastapi.testclient import TestClient
+ 
+ from ticketing.config import Settings
+ from ticketing.main import create_app
+-from ticketing.models import Base
++from ticketing.models import Base, Organization, Role, User
++from ticketing.security import hash_password
++
++TEST_ITERATIONS = 1_000
++DEFAULT_PASSWORD = "correct horse battery"
+ 
+ 
+ @pytest.fixture
+-def app(tmp_path):
+-    settings = Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}")
++def settings(tmp_path):
++    return Settings(
++        database_url=f"sqlite:///{tmp_path / 'test.db'}",
++        password_hash_iterations=TEST_ITERATIONS,
++    )
++
++
++@pytest.fixture
++def app(settings):
+     app = create_app(settings)
+     Base.metadata.create_all(app.state.engine)
+     yield app
+@@ -19,3 +30,53 @@ def app(tmp_path):
+ def client(app):
+     with TestClient(app) as c:
+         yield c
++
++
++@pytest.fixture
++def db(app):
++    with app.state.session_factory() as session:
++        yield session
++
++
++@pytest.fixture
++def make_org(db):
++    def _make(name="Northwind Traders", plan="business"):
++        org = Organization(name=name, plan=plan)
++        db.add(org)
++        db.commit()
++        return org
++
++    return _make
++
++
++@pytest.fixture
++def make_user(db):
++    counter = iter(range(1, 10_000))
++
++    def _make(role=Role.AGENT, organization=None, email=None, password=DEFAULT_PASSWORD,
++              is_active=True):
++        user = User(
++            email=email or f"{role.value}{next(counter)}@example.com",
++            display_name=f"{role.value.title()} User",
++            role=role,
++            organization_id=organization.id if organization else None,
++            password_hash=hash_password(password, iterations=TEST_ITERATIONS),
++            is_active=is_active,
++        )
++        db.add(user)
++        db.commit()
++        return user
++
++    return _make
++
++
++@pytest.fixture
++def login(client):
++    def _login(user, password=DEFAULT_PASSWORD):
++        resp = client.post(
++            "/api/v1/auth/login", json={"email": user.email, "password": password}
++        )
++        assert resp.status_code == 200, resp.text
++        return {"Authorization": f"Bearer {resp.json()['access_token']}"}
++
++    return _login
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6f951d23d3bc3885274197f4aec134d978d4833
+--- /dev/null
++++ b/tests/test_auth.py
+@@ -0,0 +1,134 @@
++from datetime import datetime, timedelta, timezone
++
++from sqlalchemy import select
++
++from ticketing.models import ApiSession, Role, User
++from tests.conftest import DEFAULT_PASSWORD
++
++
++def test_login_and_me(client, make_user, login):
++    user = make_user(role=Role.AGENT, email="daniel@example.com")
++    headers = login(user)
++
++    resp = client.get("/api/v1/auth/me", headers=headers)
++
++    assert resp.status_code == 200
++    assert resp.json()["email"] == "daniel@example.com"
++    assert resp.json()["role"] == "agent"
++
++
++def test_login_normalizes_email(client, make_user):
++    make_user(email="priya@example.com")
++
++    resp = client.post(
++        "/api/v1/auth/login", json={"email": "  Priya@Example.COM ", "password": DEFAULT_PASSWORD}
++    )
++
++    assert resp.status_code == 200
++
++
++def test_token_is_stored_hashed(client, make_user, db):
++    make_user(email="elif@example.com")
++    token = client.post(
++        "/api/v1/auth/login", json={"email": "elif@example.com", "password": DEFAULT_PASSWORD}
++    ).json()["access_token"]
++
++    stored = db.scalars(select(ApiSession.token_hash)).all()
++
++    assert token not in stored
++    assert len(stored) == 1
++
++
++def test_wrong_password_and_unknown_user_look_the_same(client, make_user):
++    make_user(email="known@example.com")
++
++    wrong = client.post(
++        "/api/v1/auth/login", json={"email": "known@example.com", "password": "nope-nope-nope"}
++    )
++    unknown = client.post(
++        "/api/v1/auth/login", json={"email": "ghost@example.com", "password": "nope-nope-nope"}
++    )
++
++    assert wrong.status_code == unknown.status_code == 401
++    assert wrong.json() == unknown.json()
++
++
++def test_inactive_user_cannot_login(client, make_user):
++    make_user(email="gone@example.com", is_active=False)
++
++    resp = client.post(
++        "/api/v1/auth/login", json={"email": "gone@example.com", "password": DEFAULT_PASSWORD}
++    )
++
++    assert resp.status_code == 401
++
++
++def test_missing_or_bad_token(client):
++    assert client.get("/api/v1/auth/me").status_code == 401
++    resp = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer not-a-token"})
++    assert resp.status_code == 401
++    assert resp.headers["www-authenticate"] == "Bearer"
++
++
++def test_logout_revokes_token(client, make_user, login):
++    headers = login(make_user())
++
++    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 204
++    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
++
++
++def test_expired_session_is_rejected(client, make_user, login, db):
++    headers = login(make_user())
++    session = db.scalars(select(ApiSession)).one()
++    session.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
++    db.commit()
++
++    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
++
++
++def test_deactivated_user_loses_access(client, make_user, login, db):
++    user = make_user()
++    headers = login(user)
++    db.get(User, user.id).is_active = False
++    db.commit()
++
++    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
++
++
++def test_change_password_revokes_other_sessions(client, make_user, login):
++    user = make_user()
++    current = login(user)
++    other = login(user)
++
++    resp = client.post(
++        "/api/v1/auth/password",
++        headers=current,
++        json={"current_password": DEFAULT_PASSWORD, "new_password": "a much longer passphrase"},
++    )
++
++    assert resp.status_code == 204
++    assert client.get("/api/v1/auth/me", headers=current).status_code == 200
++    assert client.get("/api/v1/auth/me", headers=other).status_code == 401
++    login(user, password="a much longer passphrase")
++
++
++def test_change_password_requires_current_password(client, make_user, login):
++    headers = login(make_user())
++
++    resp = client.post(
++        "/api/v1/auth/password",
++        headers=headers,
++        json={"current_password": "wrong-password", "new_password": "a much longer passphrase"},
++    )
++
++    assert resp.status_code == 400
++
++
++def test_login_upgrades_old_hashes(client, make_user, db, app):
++    user = make_user()
++    app.state.settings.password_hash_iterations = 2_000
++
++    client.post("/api/v1/auth/login", json={"email": user.email, "password": DEFAULT_PASSWORD})
++
++    db.expire_all()
++    assert db.get(User, user.id).password_hash.startswith("pbkdf2_sha256$2000$")
+diff --git a/ticketing/auth.py b/ticketing/auth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..69b7f1619556f683a721ab409067c569d67456d7
+--- /dev/null
++++ b/ticketing/auth.py
+@@ -0,0 +1,64 @@
++from collections.abc import Callable
++from datetime import datetime, timezone
++
++from fastapi import Depends, HTTPException, Request, status
++from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from ticketing.db import get_db
++from ticketing.models import ApiSession, Role, User, as_utc
++from ticketing.security import hash_session_token
++
++bearer_scheme = HTTPBearer(auto_error=False)
++
++STAFF_ROLES = frozenset({Role.AGENT, Role.ADMIN})
++
++
++def _unauthorized() -> HTTPException:
++    return HTTPException(
++        status_code=status.HTTP_401_UNAUTHORIZED,
++        detail="Not authenticated",
++        headers={"WWW-Authenticate": "Bearer"},
++    )
++
++
++def get_current_session(
++    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
++    db: Session = Depends(get_db),
++) -> ApiSession:
++    if credentials is None:
++        raise _unauthorized()
++    session = db.scalar(
++        select(ApiSession).where(
++            ApiSession.token_hash == hash_session_token(credentials.credentials),
++            ApiSession.revoked_at.is_(None),
++        )
++    )
++    if session is None or as_utc(session.expires_at) <= datetime.now(timezone.utc):
++        raise _unauthorized()
++    if not session.user.is_active:
++        raise _unauthorized()
++    return session
++
++
++def get_current_user(
++    request: Request, session: ApiSession = Depends(get_current_session)
++) -> User:
++    request.state.user_id = session.user_id
++    return session.user
++
++
++def require_roles(*roles: Role) -> Callable[..., User]:
++    allowed = frozenset(roles)
++
++    def dependency(user: User = Depends(get_current_user)) -> User:
++        if user.role not in allowed:
++            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
++        return user
++
++    return dependency
++
++
++require_staff = require_roles(*STAFF_ROLES)
++require_admin = require_roles(Role.ADMIN)
+diff --git a/ticketing/config.py b/ticketing/config.py
+index 373d8d90a3008f420e3b21fc2463cb63bc523873..3a4f9c29a7eafa8441b13755e19a786741edc40c 100644
+--- a/ticketing/config.py
++++ b/ticketing/config.py
+@@ -9,6 +9,7 @@ class Settings(BaseSettings):
+     database_url: str = "sqlite:///./ticketing.db"
+     log_level: str = "INFO"
+     session_ttl_hours: int = 12
++    password_hash_iterations: int = 600_000
+ 
+ 
+ @lru_cache
+diff --git a/ticketing/main.py b/ticketing/main.py
+index 2ca8f7c47242a7556b1b0cd91fe0ac962f65286a..ac11e84dd510bd3a44e5e0c44ddc48b9cb3acc38 100644
+--- a/ticketing/main.py
++++ b/ticketing/main.py
+@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session, sessionmaker
+ from ticketing import __version__, models  # noqa: F401
+ from ticketing.config import Settings, get_settings
+ from ticketing.db import get_db, make_engine
++from ticketing.routers import auth
+ 
+ 
+ def create_app(settings: Settings | None = None) -> FastAPI:
+@@ -19,6 +20,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+     )
+ 
+     api = APIRouter(prefix="/api/v1")
++    api.include_router(auth.router)
+     app.include_router(api)
+ 
+     @app.get("/health")
+diff --git a/ticketing/models.py b/ticketing/models.py
+index 4eb5885799ff79142f62b3be991733672741f027..474e1789b001a879e82184947f6ef5381d7d43ba 100644
+--- a/ticketing/models.py
++++ b/ticketing/models.py
+@@ -11,6 +11,10 @@ def utcnow() -> datetime:
+     return datetime.now(timezone.utc)
+ 
+ 
++def as_utc(value: datetime) -> datetime:
++    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
++
++
+ def _str_enum(enum_cls: type[enum.Enum]) -> Enum:
+     return Enum(
+         enum_cls,
+@@ -21,6 +25,7 @@ def _str_enum(enum_cls: type[enum.Enum]) -> Enum:
+ 
+ 
+ class Role(str, enum.Enum):
++    ADMIN = "admin"
+     AGENT = "agent"
+     CUSTOMER = "customer"
+ 
+@@ -62,10 +67,24 @@ class User(Base):
+     password_hash: Mapped[str] = mapped_column(String(255))
+     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
++    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+ 
+     organization: Mapped[Organization | None] = relationship(back_populates="users")
+ 
+ 
++class ApiSession(Base):
++    __tablename__ = "sessions"
++
++    id: Mapped[int] = mapped_column(primary_key=True)
++    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
++    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
++    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
++    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
++
++    user: Mapped[User] = relationship(lazy="joined")
++
++
+ class Ticket(Base):
+     __tablename__ = "tickets"
+ 
+diff --git a/ticketing/permissions.py b/ticketing/permissions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f681120a8efe17bd2e8a8c76b412ca810e19276
+--- /dev/null
++++ b/ticketing/permissions.py
+@@ -0,0 +1,16 @@
++from fastapi import HTTPException, status
++
++from ticketing.models import Role, User
++
++
++def is_staff(user: User) -> bool:
++    return user.role in (Role.AGENT, Role.ADMIN)
++
++
++def can_access_organization(user: User, organization_id: int) -> bool:
++    return is_staff(user) or user.organization_id == organization_id
++
++
++def ensure_organization_access(user: User, organization_id: int) -> None:
++    if not can_access_organization(user, organization_id):
++        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+diff --git a/ticketing/routers/__init__.py b/ticketing/routers/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/ticketing/routers/auth.py b/ticketing/routers/auth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1449b0378f8e6a4180dd8406a6dfaad8cf68ee65
+--- /dev/null
++++ b/ticketing/routers/auth.py
+@@ -0,0 +1,96 @@
++from datetime import datetime, timedelta, timezone
++
++from fastapi import APIRouter, Depends, HTTPException, Request, status
++from sqlalchemy import select, update
++from sqlalchemy.orm import Session
++
++from ticketing.auth import get_current_session, get_current_user
++from ticketing.db import get_db
++from ticketing.models import ApiSession, User
++from ticketing.schemas import LoginRequest, PasswordChange, TokenResponse, UserOut
++from ticketing.security import (
++    hash_password,
++    hash_session_token,
++    needs_rehash,
++    new_session_token,
++    verify_password,
++)
++
++router = APIRouter(prefix="/auth", tags=["auth"])
++
++_DUMMY_HASH: dict[int, str] = {}
++
++
++def _dummy_hash(iterations: int) -> str:
++    if iterations not in _DUMMY_HASH:
++        _DUMMY_HASH[iterations] = hash_password(new_session_token(), iterations=iterations)
++    return _DUMMY_HASH[iterations]
++
++
++@router.post("/login", response_model=TokenResponse)
++def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
++    settings = request.app.state.settings
++    user = db.scalar(select(User).where(User.email == payload.email))
++
++    if user is None:
++        verify_password(payload.password, _dummy_hash(settings.password_hash_iterations))
++        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
++    if not verify_password(payload.password, user.password_hash) or not user.is_active:
++        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
++
++    if needs_rehash(user.password_hash, iterations=settings.password_hash_iterations):
++        user.password_hash = hash_password(
++            payload.password, iterations=settings.password_hash_iterations
++        )
++
++    now = datetime.now(timezone.utc)
++    token = new_session_token()
++    session = ApiSession(
++        user_id=user.id,
++        token_hash=hash_session_token(token),
++        created_at=now,
++        expires_at=now + timedelta(hours=settings.session_ttl_hours),
++    )
++    user.last_login_at = now
++    db.add(session)
++    db.commit()
++    return TokenResponse(access_token=token, expires_at=session.expires_at)
++
++
++@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
++def logout(
++    session: ApiSession = Depends(get_current_session), db: Session = Depends(get_db)
++) -> None:
++    session.revoked_at = datetime.now(timezone.utc)
++    db.commit()
++
++
++@router.get("/me", response_model=UserOut)
++def me(user: User = Depends(get_current_user)):
++    return user
++
++
++@router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
++def change_password(
++    payload: PasswordChange,
++    request: Request,
++    session: ApiSession = Depends(get_current_session),
++    db: Session = Depends(get_db),
++) -> None:
++    user = db.get(User, session.user_id)
++    if not verify_password(payload.current_password, user.password_hash):
++        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
++
++    user.password_hash = hash_password(
++        payload.new_password, iterations=request.app.state.settings.password_hash_iterations
++    )
++    db.execute(
++        update(ApiSession)
++        .where(
++            ApiSession.user_id == user.id,
++            ApiSession.id != session.id,
++            ApiSession.revoked_at.is_(None),
++        )
++        .values(revoked_at=datetime.now(timezone.utc))
++    )
++    db.commit()
+diff --git a/ticketing/schemas.py b/ticketing/schemas.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba0a67c5668c1254f54204abf74bafc57473ca9f
+--- /dev/null
++++ b/ticketing/schemas.py
+@@ -0,0 +1,83 @@
++from datetime import datetime
++
++from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
++
++from ticketing.models import Role
++
++MIN_PASSWORD_LENGTH = 12
++
++
++def _normalize_email(value: str) -> str:
++    value = value.strip().lower()
++    local, sep, domain = value.partition("@")
++    if not sep or not local or "." not in domain:
++        raise ValueError("invalid email address")
++    return value
++
++
++class LoginRequest(BaseModel):
++    email: str
++    password: str
++
++    _normalize = field_validator("email")(_normalize_email)
++
++
++class TokenResponse(BaseModel):
++    access_token: str
++    token_type: str = "bearer"
++    expires_at: datetime
++
++
++class PasswordChange(BaseModel):
++    current_password: str
++    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
++
++
++class OrganizationCreate(BaseModel):
++    name: str = Field(min_length=1, max_length=200)
++    plan: str = Field(default="basic", pattern="^(basic|business|enterprise)$")
++
++
++class OrganizationOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    name: str
++    plan: str
++    created_at: datetime
++
++
++class UserCreate(BaseModel):
++    email: str
++    display_name: str = Field(min_length=1, max_length=120)
++    role: Role
++    organization_id: int | None = None
++    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
++
++    _normalize = field_validator("email")(_normalize_email)
++
++    @model_validator(mode="after")
++    def _check_organization(self) -> "UserCreate":
++        if self.role == Role.CUSTOMER and self.organization_id is None:
++            raise ValueError("customers must belong to an organization")
++        if self.role != Role.CUSTOMER and self.organization_id is not None:
++            raise ValueError("staff accounts cannot belong to a customer organization")
++        return self
++
++
++class UserUpdate(BaseModel):
++    display_name: str | None = Field(default=None, min_length=1, max_length=120)
++    is_active: bool | None = None
++
++
++class UserOut(BaseModel):
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    email: str
++    display_name: str
++    role: Role
++    organization_id: int | None
++    is_active: bool
++    created_at: datetime
++    last_login_at: datetime | None
