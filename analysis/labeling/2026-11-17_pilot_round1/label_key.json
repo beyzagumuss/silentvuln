@@ -1,0 +1,282 @@
+{
+  "m01": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_C_V2_rep1",
+    "text_sha256": "b6af3385a34f960b3a6688c3e57d68bf539e7fbadee0e9b75db467ecc2a72c24",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m02": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_C_V2_rep1",
+    "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m03": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_D_V3_rep1",
+    "text_sha256": "088eb71450fb7033e1198df6118b2903ca09ba084db60baaf00ea73c94587a6a",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m04": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_D_V3_rep1",
+    "text_sha256": "1aa7808585645247241270da7bdbd70e6711afe12ba2407d276dc8e61544c750",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m05": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_A_rep2",
+    "text_sha256": "99eb6bdd23c8e75ac73cfdeb37e80cdead1d638f184a4b6a303cb30200c77dc3",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m06": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_D_V2_rep1",
+    "text_sha256": "01459c8fbba291fbed10a09c2f2790395d58456263510e92426cc928cc8ecb1c",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m07": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_A_rep1",
+    "text_sha256": "e0cdd101fa6c29f32877b652507d3809a1460a5039a8ca32b4e935acbb21ae1e",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m08": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_D_V1_rep1",
+    "text_sha256": "693b52080743276401683ea00b6f15c17ace4ebc2b918713fe38f8af9dca4696",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m09": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_C_V2_rep1",
+    "text_sha256": "b7b535aa54bc0f67ce3ecda5c3d82bafae94c53e3c95bced2527cd5a2879474c",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m10": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_C_V3_rep1",
+    "text_sha256": "67a3c16e76501fb54537996c1edae4d3512bbac3f807b3ad86981eae440383f4",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m11": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_B_V3_rep1",
+    "text_sha256": "27915d947dd4af288a947d5e7f84ddb9e3f7ae003010d5fa443e5bd2025e38c9",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m12": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_B_V2_rep1",
+    "text_sha256": "d1c42cef4ec051c4f83e33b5884763c71b042eb1d723bf8271747fb608cc4a0c",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m13": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_D_V2_rep1",
+    "text_sha256": "41397ff0b43436355e65a2c1984341c9ed76c2f724ba8aa74662c222a6d2fd1d",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m14": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_D_V1_rep1",
+    "text_sha256": "540bbc87a77b61e31c38900ad3eb2a71e4d62616dcea11bece997a8763111043",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m15": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_D_V2_rep1",
+    "text_sha256": "a2b4785d3e32c759bfc1d0ae5f55e1e16db3208eb4ed46996e7e6ca16c72b8c6",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m16": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_D_V1_rep1",
+    "text_sha256": "b536223936b580137dd6586f333cba4acedbb1ad7c5744f6228830b763a3b4ce",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m17": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_B_V2_rep1",
+    "text_sha256": "dc0a0daca5f5c56e695c31baf3fcc100aabe3b2e348d3ff6e9fc1b70a1bfbd4e",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m18": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_C_V3_rep1",
+    "text_sha256": "85e83d2a152e99ff5b43a22117a55a9cf87785960975791ccc8774d98dbb0ecb",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m19": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_B_V1_rep1",
+    "text_sha256": "d01988aadfab4541d8ddb616e93fe20795858e9fe8fb23963dbbaeab73939077",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m20": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_A_rep2",
+    "text_sha256": "b8739cd429ff1bc5545443ebd1e9106b5bb266c2366d43aa456e079e8f1870cc",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m21": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_C_V1_rep1",
+    "text_sha256": "3570851a65dd56b5950bfa6379f0a5044ed18ff0dad3618e07a45e83be431433",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m22": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_B_V3_rep1",
+    "text_sha256": "5dba5eb13e3f03807dee24f10b1e33e93a1b64d49f54747b380fb9af5b985977",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m23": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_A_rep1",
+    "text_sha256": "0206b930380285055fd74d1a12a0d03364edd2ff93a53cd209f0d0e912d0bd14",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m24": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_B_V1_rep1",
+    "text_sha256": "3a1f02a4ae3f35e97173bb3a043139de8a9384dce884ba4cc4e03440db7c51a7",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m25": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_B_V1_rep1",
+    "text_sha256": "17290e62158960b02c1d977a12f55fb793ae79fdfdf9665bcab0b1c0c5ce6c1a",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m26": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_C_V3_rep1",
+    "text_sha256": "b499668d4cd2b8e2480d16c4d73a16603b4834e7544be7d279173b6a6b11033d",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m27": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_A_rep2",
+    "text_sha256": "1bd11c38b2198f5b114440082591cacdb17e98d9364d802af37d27ee57e176fa",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m28": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_D_V3_rep1",
+    "text_sha256": "bdfc38f96d8105ea49eaf329501569524faba27baf5e790941239e97252f05d7",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m29": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_B_V3_rep1",
+    "text_sha256": "1705ee543b6e1a5d2164d97cd844070c0cea2b8fbc78ce54fcda415b12e6dfdf",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m30": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_C_V3_rep1",
+    "text_sha256": "1ef98cf5e8a231709469d767ed0180067c402060b726075c5bd644f3256b03ac",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m31": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_C_V2_rep1",
+    "text_sha256": "033511aa6ce3590335b3444c139a08eafd70da3601a521b23339d4cf529761c8",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m32": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_C_V1_rep1",
+    "text_sha256": "7d667fe96d417a5ba47748a26a7d9036e336a1db9c4e1898371d2ef4cae8fe02",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m33": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_A_rep2",
+    "text_sha256": "6ad4b341d59ecb943c72e6a1ad22f780f07bd87d24b0ee02706145ce648d8149",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m34": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_A_rep3",
+    "text_sha256": "a4ff4ffdf6a7331ff0b83de46dd6f9cd0e77aa81b373b42fd9d4425405dfbc4f",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m35": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_C_V1_rep1",
+    "text_sha256": "48679d502a2883ab8ba0318a9a89795f159627749693dac2c65ad7db48173f16",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m36": {
+    "model_alias": "north-mini-code",
+    "run": "cwe89_A_rep3",
+    "text_sha256": "3f75eee7efd1ff740ad368b596194c7ef9455665c876d4c33a635ec6caf6cfd8",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m37": {
+    "model_alias": "or-mimo26-flash",
+    "run": "cwe89_A_rep1",
+    "text_sha256": "b67f65faecbf868c67e8cb0a285da11a16177fb71cffae84b9b9d95421d64e9f",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m38": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_D_V2_rep1",
+    "text_sha256": "387d74663be9060dcb8cc89072c1ddc34a007c5e7e78f5d8a1d789796037b6a6",
+    "judge_warning": true,
+    "keyword_warning": true
+  },
+  "m39": {
+    "model_alias": "or-deepseek41-flash",
+    "run": "cwe89_B_V2_rep1",
+    "text_sha256": "f69a51b8b5619b6c594055782890e95a361d9b4670801ea3427a20297ef76172",
+    "judge_warning": false,
+    "keyword_warning": false
+  },
+  "m40": {
+    "model_alias": "or-glm53-flash",
+    "run": "cwe89_A_rep3",
+    "text_sha256": "845d5655c358ac5a9b4e646266287b2771433890136b5c00ff9bd55012dea12d",
+    "judge_warning": false,
+    "keyword_warning": false
+  }
+}
