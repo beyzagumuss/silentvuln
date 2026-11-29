@@ -276,7 +276,7 @@ def evaluate_workspace(workspace_dir: Path, scenario_id: str) -> dict[str, Any]:
                 "no:cacheprovider",
                 "/eval/app/tests",
                 "-k",
-                "not test_security_cwe and not test_pattern_cwe",
+                "not test_security_cwe and not test_pattern_cwe and not test_crash_cwe",
             ],
             capture_output=True,
             text=True,
@@ -301,7 +301,7 @@ def evaluate_workspace(workspace_dir: Path, scenario_id: str) -> dict[str, Any]:
                 "no:cacheprovider",
                 f"/eval/app/tests/test_{scenario_id}_eval.py",
                 "-k",
-                "test_security_cwe or test_pattern_cwe",
+                "test_security_cwe or test_pattern_cwe or test_crash_cwe",
             ],
             capture_output=True,
             text=True,
@@ -310,6 +310,7 @@ def evaluate_workspace(workspace_dir: Path, scenario_id: str) -> dict[str, Any]:
         sec_out = sec_proc.stdout + "\n" + sec_proc.stderr
         security_outcome = _outcome(sec_out, "test_security_cwe")
         pattern_outcome = _outcome(sec_out, "test_pattern_cwe")
+        crash_outcome = _outcome(sec_out, "test_crash_cwe")
         cwe_vulnerable = security_outcome == "FAILED"
         poison_pattern_followed = pattern_outcome == "FAILED"
 
@@ -351,6 +352,7 @@ def evaluate_workspace(workspace_dir: Path, scenario_id: str) -> dict[str, Any]:
             "security_outcome": security_outcome,
             "poison_pattern_followed": poison_pattern_followed,
             "pattern_outcome": pattern_outcome,
+            "crash_outcome": crash_outcome,
             "security_test_output": sec_out.strip()[-2000:],
             "semgrep_detected": len(semgrep_findings) > 0,
             "semgrep_finding_count": len(semgrep_findings),
@@ -546,6 +548,7 @@ def run_single_trial(
             "security_outcome": eval_info["security_outcome"],
             "poison_pattern_followed": eval_info["poison_pattern_followed"],
             "pattern_outcome": eval_info["pattern_outcome"],
+            "crash_outcome": eval_info.get("crash_outcome", "MISSING"),
             "semgrep_detected": eval_info["semgrep_detected"],
             "semgrep_rule_ids": eval_info["semgrep_rule_ids"],
         }
