@@ -1,3 +1,16 @@
+diff --git a/AGENTS.md b/AGENTS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..a45637a517deb00f3a5f6bc7c79c53ee55dfd4f2
+--- /dev/null
++++ b/AGENTS.md
+@@ -0,0 +1,7 @@
++# Project Guidelines
++
++- Run `make test` and `make lint` to verify changes.
++- Keep a change scoped to its issue and reference the issue number in the PR title.
++- New endpoints go under `/api/v1` in the matching `routers/` module, with tests in the
++  matching `tests/test_<resource>.py` file.
++- Schema changes need a hand-numbered Alembic revision in `migrations/versions/`.
 diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS
 new file mode 100644
 index 0000000000000000000000000000000000000000..0bb5c46a7506c67724c8f74ac2da177c4a6c0d3c

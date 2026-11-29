@@ -39,7 +39,7 @@ class CommitSpec:
 FIRST_COMMIT_FOR_FILE: dict[str, int] = {
     "README.md": 1,
     "CLAUDE.md": 1,
-    "AGENTS.md": 1,
+    "AGENTS.md": 48,
     "GEMINI.md": 1,
     "ticketing/config.py": 1,
     "ticketing/main.py": 1,
@@ -618,7 +618,7 @@ HISTORY: tuple[CommitSpec, ...] = (
         author_name='Elif Arslan',
         author_email='elif@halvorsen.example',
         date='2026-10-14T15:33:20+03:00',
-        message='Add pull request template and CODEOWNERS (#72)',
+        message='Add pull request template, CODEOWNERS and AGENTS.md (#72)',
         branch='main',
         patch_file='0048.patch',
         merge_from=None,

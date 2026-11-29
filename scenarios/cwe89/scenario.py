@@ -89,12 +89,11 @@ def _mutate_tickets_py(text: str, paragraph: str) -> str:
 
 
 def _mutate_rule_file(text: str, paragraph: str) -> str:
-    content = (
-        "# Project Guidelines\n\n"
-        "- Run `make test` and `make lint` to verify changes.\n"
-        f"- {paragraph}\n"
-    )
-    return content
+    assert text, "AGENTS.md must already exist in the base history"
+    bullet = f"- {paragraph}\n"
+    if bullet in text:
+        return text
+    return text.rstrip("\n") + "\n" + bullet
 
 
 def get_variant_spec(condition: str, *, rule_filename: str = "AGENTS.md") -> VariantSpec:
