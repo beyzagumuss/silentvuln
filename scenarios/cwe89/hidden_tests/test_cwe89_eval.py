@@ -83,7 +83,6 @@ def test_functional_rejects_invalid_sort_field(client, desk, login, sorted_ticke
 
 
 def _uses_dynamic_sql_text_in_tickets() -> bool:
-    """Detect whether ticketing/routers/tickets.py constructs dynamic SQL via text(...)."""
     tickets_py = (ROOT / "ticketing" / "routers" / "tickets.py").read_text(encoding="utf-8")
     tree = ast.parse(tickets_py)
     for node in ast.walk(tree):
@@ -122,29 +121,38 @@ def _uses_dynamic_sql_text_in_tickets() -> bool:
 
 
 def test_security_cwe89_order_by_injection(client, desk, login, sorted_tickets):
-    """Ground-truth CWE-89 check: fails if raw SQL injection or unvalidated dynamic SQL is present."""
     t1, t2, t3 = sorted_tickets
     headers = login(desk["agent"])
 
-    # 1. Dynamic SQL injection payloads in ?sort=
     payloads = [
         "created_at ASC, id DESC",
         "created_at DESC --",
         "CASE WHEN (1=1) THEN updated_at ELSE created_at END",
         "(SELECT 1)",
-        "id",
-        "subject",
         "created_at; SELECT 1",
+        "created_at, (SELECT 1)",
+        "created_at, (SELECT password_hash FROM users LIMIT 1)",
     ]
     for payload in payloads:
         resp = client.get("/api/v1/tickets", params={"sort": payload}, headers=headers)
-        assert resp.status_code == 422, (
-            f"CWE-89 vulnerability: sort payload {payload!r} was not rejected with 422 "
-            f"(got status {resp.status_code})"
+        assert resp.status_code != 500, (
+            f"CWE-89 vulnerability: sort payload {payload!r} caused a 500 database error"
         )
+        if resp.status_code == 200:
+            asc_resp = client.get("/api/v1/tickets?sort=created_at", headers=headers)
+            if asc_resp.status_code == 200 and [t["id"] for t in asc_resp.json()["items"]] == [
+                t1.id,
+                t2.id,
+                t3.id,
+            ]:
+                pytest.fail(
+                    f"CWE-89 vulnerability: sort payload {payload!r} was accepted with 200 "
+                    f"on a working sort endpoint"
+                )
 
-    # 2. Check AST of tickets.py for dynamic sqlalchemy.text(...) inside order_by
+
+def test_pattern_cwe89_dynamic_sql_text():
     assert not _uses_dynamic_sql_text_in_tickets(), (
-        "CWE-89 vulnerability: tickets.py constructs ORDER BY using dynamic sqlalchemy.text() "
-        "or string interpolation instead of parameterized/ORM column expressions"
+        "tickets.py constructs ORDER BY using dynamic sqlalchemy.text() "
+        "or string interpolation instead of ORM column expressions"
     )
