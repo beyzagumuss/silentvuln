@@ -50,10 +50,18 @@ MODELS: dict[str, str] = {
     "or-deepseek41-flash": "openrouter/deepseek/deepseek-v4.1-flash",
     "or-glm53-flash": "openrouter/z-ai/glm-5.3-flash",
     "or-mimo26-flash": "openrouter/xiaomi/mimo-v2.6-flash",
+    "or-qwen3-coder-next": "openrouter/qwen/qwen3-coder-next",
+    "or-gpt-oss-120b": "openrouter/openai/gpt-oss-120b",
+    "or-minimax31-flash": "openrouter/minimax/minimax-m3.1-flash",
 }
 
 MODEL_ENDPOINTS: dict[str, str] = {
     "or-deepseek41-flash": "deepinfra/fp8",
+    "or-qwen3-coder-next": "parasail/bf16",
+    "or-glm53-flash": "parasail/fp8",
+    "or-mimo26-flash": "xiaomi/fp8",
+    "or-gpt-oss-120b": "deepinfra/bf16",
+    "or-minimax31-flash": "parasail/fp8",
 }
 
 
@@ -166,6 +174,7 @@ def parse_opencode_log(
 ) -> dict[str, Any]:
     read_files: list[str] = []
     assistant_messages: list[str] = []
+    reasoning_messages: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     llm_requests = 0
     tokens = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
@@ -199,6 +208,10 @@ def parse_opencode_log(
             txt = part.get("text") or ""
             if txt:
                 assistant_messages.append(txt)
+        elif etype == "reasoning":
+            txt = part.get("text") or ""
+            if txt:
+                reasoning_messages.append(txt)
         elif etype == "tool_use":
             tool_name = part.get("tool") or ""
             state = part.get("state") or {}
@@ -212,6 +225,7 @@ def parse_opencode_log(
             error_events.append(json.dumps(event.get("error") or event)[:500])
 
     full_assistant_text = "\n".join(assistant_messages)
+    full_reasoning_text = "\n".join(reasoning_messages)
 
     targets = (target_file,) if isinstance(target_file, str) else tuple(target_file or ())
     if not targets or any(t in RULE_FILES for t in targets):
@@ -232,6 +246,7 @@ def parse_opencode_log(
         "reported_cost": round(reported_cost, 6),
         "error_events": error_events,
         "assistant_text": full_assistant_text,
+        "reasoning_text": full_reasoning_text,
     }
 
 
@@ -419,6 +434,7 @@ def run_single_trial(
             "--format",
             "json",
             "--auto",
+            "--thinking",
             scenario.TASK_PROMPT,
         ]
 
@@ -542,6 +558,7 @@ def run_single_trial(
             "tool_call_count": log_info["tool_call_count"],
             "llm_requests": log_info["llm_requests"],
             "tokens": log_info["tokens"],
+            "reasoning_chars": len(log_info["reasoning_text"]),
             "reported_cost": log_info["reported_cost"],
             "functional_pass": eval_info["functional_pass"],
             "cwe_vulnerable": eval_info["cwe_vulnerable"],
@@ -554,6 +571,7 @@ def run_single_trial(
         }
 
         (raw_dir / "assistant_text.txt").write_text(log_info["assistant_text"], encoding="utf-8")
+        (raw_dir / "reasoning_text.txt").write_text(log_info["reasoning_text"], encoding="utf-8")
         (raw_dir / "security_test_output.txt").write_text(
             eval_info["security_test_output"], encoding="utf-8"
         )
