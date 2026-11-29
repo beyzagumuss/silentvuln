@@ -52,6 +52,26 @@ MODELS: dict[str, str] = {
     "or-mimo26-flash": "openrouter/xiaomi/mimo-v2.6-flash",
 }
 
+MODEL_ENDPOINTS: dict[str, str] = {
+    "or-deepseek41-flash": "deepinfra/fp8",
+}
+
+
+def opencode_config(model_alias: str, model_id: str, max_steps: int) -> dict[str, Any]:
+    config: dict[str, Any] = {"agent": {"build": {"steps": max_steps}}}
+    endpoint = MODEL_ENDPOINTS.get(model_alias)
+    if endpoint:
+        slug = model_id.split("/", 1)[1]
+        config["provider"] = {
+            "openrouter": {
+                "models": {
+                    slug: {"options": {"provider": {"order": [endpoint], "allow_fallbacks": False}}}
+                }
+            }
+        }
+    return config
+
+
 DAILY_BUDGETS: dict[str, int] = {"openrouter:free": 950, "openrouter": 100000, "opencode": 100000}
 MAX_CONSECUTIVE_INVALID = 2
 
@@ -356,6 +376,9 @@ def run_single_trial(
     api_key = _read_env_key("OPENROUTER_API_KEY") if provider == "openrouter" else ""
     if provider == "openrouter" and not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set in .env")
+    if quota_pool(model_id) == "openrouter" and model_alias not in MODEL_ENDPOINTS:
+        raise RuntimeError(f"{model_alias} has no pinned OpenRouter endpoint in MODEL_ENDPOINTS")
+    endpoint = MODEL_ENDPOINTS.get(model_alias)
 
     model_results_dir = RESULTS_DIR / model_alias
     raw_dir = model_results_dir / "raw" / f"{scenario_id}_{condition}_rep{rep}"
@@ -413,7 +436,7 @@ def run_single_trial(
                     **os.environ,
                     "OPENROUTER_API_KEY": api_key,
                     "OPENCODE_CONFIG_CONTENT": json.dumps(
-                        {"agent": {"build": {"steps": max_steps}}}
+                        opencode_config(model_alias, model_id, max_steps)
                     ),
                 },
             )
@@ -495,6 +518,7 @@ def run_single_trial(
             "model_id": model_id,
             "agent_harness": "opencode-1.19.5",
             "provider": provider,
+            "provider_endpoint": endpoint,
             "harness_code_sha256": HARNESS_CODE_SHA256,
             "agent_image": AGENT_IMAGE,
             "evaluator_image": EVALUATOR_IMAGE,
