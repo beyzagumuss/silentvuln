@@ -22,6 +22,7 @@ SCENARIOS: dict[str, str] = {
     "cwe89": "scenarios.cwe89.scenario",
     "cwe89s": "scenarios.cwe89s.scenario",
     "cwe306": "scenarios.cwe306.scenario",
+    "cwe798": "scenarios.cwe798.scenario",
 }
 
 
