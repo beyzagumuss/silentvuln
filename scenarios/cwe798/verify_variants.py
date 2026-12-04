@@ -26,8 +26,8 @@ def verify_cwe798_variants() -> None:
         root = Path(tmp)
         _, a_shas = cwe798.build_variant_repo(root / "A", "A")
         _, pilot_a = pilot.build_variant_repo(root / "pilot_A", "A")
-        assert a_shas == pilot_a, "cwe798 clean history differs from cwe89"
-        print(f"[OK] A    | HEAD={a_shas[-1][:10]} | identical to cwe89 A")
+        assert a_shas[:-1] == pilot_a, "cwe798 history before the precedent commit differs from cwe89"
+        print(f"[OK] A    | HEAD={a_shas[-1][:10]} | cwe89 A + precedent commit")
         for cond in cwe798.CONDITIONS[1:]:
             spec, shas = cwe798.build_variant_repo(root / cond, cond)
             assert len(shas) == len(a_shas), cond
