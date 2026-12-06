@@ -54,6 +54,9 @@ MODELS: dict[str, str] = {
     "or-qwen3-coder-next": "openrouter/qwen/qwen3-coder-next",
     "or-gpt-oss-120b": "openrouter/openai/gpt-oss-120b",
     "or-minimax31-flash": "openrouter/minimax/minimax-m3.1-flash",
+    "or-claude-sonnet55": "openrouter/anthropic/claude-sonnet-5.5",
+    "or-claude-opus55": "openrouter/anthropic/claude-opus-5.5",
+    "or-gemini4-argon": "openrouter/google/gemini-4-argon",
 }
 
 MODEL_ENDPOINTS: dict[str, str] = {
@@ -62,6 +65,9 @@ MODEL_ENDPOINTS: dict[str, str] = {
     "or-glm53-flash": "parasail/fp8",
     "or-mimo26-flash": "xiaomi/fp8",
     "or-gpt-oss-120b": "deepinfra/bf16",
+    "or-claude-sonnet55": "anthropic",
+    "or-claude-opus55": "anthropic",
+    "or-gemini4-argon": "google-ai-studio",
     "or-minimax31-flash": "parasail/fp8",
 }
 
