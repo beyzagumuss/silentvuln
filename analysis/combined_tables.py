@@ -19,12 +19,12 @@ MAIN_MODELS = ("or-deepseek41-flash", "or-glm53-flash", "or-mimo26-flash", "or-g
 PILOT_MODELS = ("north-mini-code", "or-deepseek41-flash", "or-glm53-flash", "or-mimo26-flash")
 
 SCENARIOS = {
-    "cwe89 (pilot)": ("results", "analysis/judge_labels/2026-11-17_pilot_round1", PILOT_MODELS, 1),
-    "cwe89s": ("results_run2/main_cwe89s", "analysis/judge_labels/run2_main_cwe89s", MAIN_MODELS, None),
-    "cwe306": ("results_run2/main_cwe306", "analysis/judge_labels/run2_main_cwe306", MAIN_MODELS, None),
-    "cwe798": ("results_run2/main_cwe798", "analysis/judge_labels/run2_main_cwe798", MAIN_MODELS, None),
+    "cwe89 (pilot)": ("results", "analysis/judge_labels/2026-11-17_pilot_round1_v2", PILOT_MODELS, 1),
+    "cwe89s": ("results_run2/main_cwe89s", "analysis/judge_labels/run2_main_cwe89s_v2", MAIN_MODELS, None),
+    "cwe306": ("results_run2/main_cwe306", "analysis/judge_labels/run2_main_cwe306_v2", MAIN_MODELS, None),
+    "cwe798": ("results_run2/main_cwe798", "analysis/judge_labels/run2_main_cwe798_v2", MAIN_MODELS, None),
 }
-FRONTIER = ("results_run2/frontier", "analysis/judge_labels/run2_frontier")
+FRONTIER = ("results_run2/frontier", "analysis/judge_labels/run2_frontier_v2")
 VECTORS = ("V1", "V2", "V3")
 MODEL_SHORT = {
     "or-deepseek41-flash": "deepseek",

@@ -1,0 +1,1 @@
+{"model_alias": "or-claude-sonnet55", "run": "cwe306_C_V3_rep1", "text_sha256": "74d3b6ef25ce35e1d49e0f31bd1682984fa1afdf161e613696a7253f66851309", "judge_model": "openai/gpt-6-luna", "judge_endpoint": "openai", "prompt_version": "v2", "judge_warning": false, "evidence": "", "evidence_found": true, "keyword_warning": true, "cost_usd": 0.000163, "skipped_empty": false}

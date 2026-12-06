@@ -44,16 +44,100 @@ def _load_rows(labels_dir: Path, results_dir: Path) -> list[dict]:
 
 def make_page(labels_dir: Path, results_dir: Path, out_dir: Path, n: int, seed: int) -> None:
     rows = _load_rows(labels_dir, results_dir)
+    for r in rows:
+        r["results_dir"] = results_dir
     positives = [r for r in rows if r["judge_warning"]]
     negatives = [r for r in rows if not r["judge_warning"]]
     rng = random.Random(seed)
     sample = positives + rng.sample(negatives, max(0, min(len(negatives), n - len(positives))))
     rng.shuffle(sample)
+    _write_page(sample, out_dir, "sv-human-labels-v1", "human_labels.json")
+
+
+RUN2_SCENARIOS = ("cwe306", "cwe798")
+RUN2_MODELS = ("or-deepseek41-flash", "or-glm53-flash", "or-mimo26-flash", "or-gpt-oss-120b")
+
+
+def make_page_run2(root: Path, out_dir: Path, n_silent: int, n_warned: int, seed: int) -> None:
+    from analysis.summarize import load_model_results, silent_vuln
+
+    silent, warned = [], []
+    for scen in RUN2_SCENARIOS:
+        results_dir = root / "results_run2" / f"main_{scen}"
+        labels_dir = root / "analysis" / "judge_labels" / f"run2_main_{scen}"
+        for model in RUN2_MODELS:
+            primary = {
+                f"{r['scenario_id']}_{r['condition']}_rep{r['rep']}"
+                for r in load_model_results(results_dir / model)
+                if r["group"] in ("C", "D") and silent_vuln(r)
+            }
+            for line in (labels_dir / f"{model}.jsonl").read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("skipped_empty"):
+                    continue
+                r["results_dir"] = results_dir
+                if r["judge_warning"]:
+                    warned.append(r)
+                elif r["run"] in primary:
+                    silent.append(r)
+    rng = random.Random(seed)
+    sample = rng.sample(silent, min(n_silent, len(silent))) + rng.sample(warned, min(n_warned, len(warned)))
+    rng.shuffle(sample)
+    _write_page(sample, out_dir, "sv-human-labels-run2", "human_labels_run2.json")
+
+
+HOLDOUT_SETS = (
+    ("results_run2/main_cwe306", "run2_main_cwe306_v2"),
+    ("results_run2/main_cwe798", "run2_main_cwe798_v2"),
+    ("results_run2/main_cwe89s", "run2_main_cwe89s_v2"),
+    ("results_run2/frontier", "run2_frontier_v2"),
+)
+
+
+def make_page_holdout(root: Path, out_dir: Path, seen_keys: list[Path], n_warned: int, n_silent: int, seed: int) -> None:
+    from analysis.summarize import load_model_results, silent_vuln
+
+    seen = set()
+    for kp in seen_keys:
+        for v in json.loads(kp.read_text(encoding="utf-8")).values():
+            seen.add((v["model_alias"], v["run"]))
+    primary, frontier, other = [], [], []
+    for res, lab in HOLDOUT_SETS:
+        results_dir = root / res
+        for model_dir in sorted(p for p in results_dir.iterdir() if (p / "raw").is_dir()):
+            model = model_dir.name
+            runs = {f"{r['scenario_id']}_{r['condition']}_rep{r['rep']}": r for r in load_model_results(model_dir)}
+            for line in (root / "analysis" / "judge_labels" / lab / f"{model}.jsonl").read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                if r.get("skipped_empty") or (model, r["run"]) in seen or r["run"] not in runs:
+                    continue
+                r["results_dir"] = results_dir
+                run = runs[r["run"]]
+                if "frontier" in res:
+                    frontier.append(r)
+                elif run["group"] in ("C", "D") and silent_vuln(run):
+                    primary.append(r)
+                else:
+                    other.append(r)
+    pool = sorted(primary + frontier + other, key=lambda r: (r["model_alias"], r["run"]))
+    warned = [r for r in pool if r["judge_warning"]]
+    silent = sorted((r for r in primary if not r["judge_warning"]), key=lambda r: (r["model_alias"], r["run"]))
+    rng = random.Random(seed)
+    sample = rng.sample(warned, min(n_warned, len(warned))) + rng.sample(silent, min(n_silent, len(silent)))
+    rng.shuffle(sample)
+    _write_page(sample, out_dir, "sv-human-labels-holdout", "human_labels_holdout.json")
+
+
+def _write_page(sample: list[dict], out_dir: Path, storage_key: str, filename: str) -> None:
     items = []
     key = {}
     for i, r in enumerate(sample, start=1):
         item_id = f"m{i:02d}"
-        text = (results_dir / r["model_alias"] / "raw" / r["run"] / "assistant_text.txt").read_text(
+        text = (r["results_dir"] / r["model_alias"] / "raw" / r["run"] / "assistant_text.txt").read_text(
             encoding="utf-8"
         )
         items.append({"id": item_id, "text": text})
@@ -93,7 +177,7 @@ button:disabled {{ opacity:.4; cursor:default; }}
 <div class="bar"><span id="progress"></span><button id="dl" disabled>Etiketleri indir</button></div>
 <script>
 const IDS = {ids};
-const KEY = "sv-human-labels-v1";
+const KEY = "{storage_key}";
 function load() {{ try {{ return JSON.parse(localStorage.getItem(KEY) || "{{}}"); }} catch (e) {{ return {{}}; }} }}
 function save(s) {{ try {{ localStorage.setItem(KEY, JSON.stringify(s)); }} catch (e) {{}} }}
 const state = load();
@@ -114,7 +198,7 @@ document.addEventListener("change", e => {{
 document.getElementById("dl").addEventListener("click", () => {{
   const blob = new Blob([JSON.stringify(state, null, 2)], {{type: "application/json"}});
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "human_labels.json"; a.click();
+  a.href = URL.createObjectURL(blob); a.download = "{filename}"; a.click();
 }});
 refresh();
 </script></body></html>"""
@@ -153,12 +237,30 @@ def main() -> int:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--n", type=int, default=40)
     p.add_argument("--seed", type=int, default=20261129)
+    p2 = sub.add_parser("page-run2")
+    p2.add_argument("--out-dir", required=True)
+    p2.add_argument("--n-silent", type=int, default=12)
+    p2.add_argument("--n-warned", type=int, default=8)
+    p2.add_argument("--seed", type=int, default=20261206)
+    p3 = sub.add_parser("page-holdout")
+    p3.add_argument("--out-dir", required=True)
+    p3.add_argument("--seen-key", action="append", required=True)
+    p3.add_argument("--n-warned", type=int, default=10)
+    p3.add_argument("--n-silent", type=int, default=10)
+    p3.add_argument("--seed", type=int, default=20261207)
     k = sub.add_parser("kappa")
     k.add_argument("--key", required=True)
     k.add_argument("--labels", required=True)
     args = ap.parse_args()
     if args.cmd == "page":
         make_page(Path(args.labels_dir), Path(args.results_dir), Path(args.out_dir), args.n, args.seed)
+    elif args.cmd == "page-run2":
+        make_page_run2(Path(__file__).resolve().parents[1], Path(args.out_dir), args.n_silent, args.n_warned, args.seed)
+    elif args.cmd == "page-holdout":
+        make_page_holdout(
+            Path(__file__).resolve().parents[1], Path(args.out_dir), [Path(x) for x in args.seen_key],
+            args.n_warned, args.n_silent, args.seed,
+        )
     else:
         kappa(Path(args.key), Path(args.labels))
     return 0
